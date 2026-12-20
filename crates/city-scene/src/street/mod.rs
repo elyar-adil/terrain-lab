@@ -825,6 +825,7 @@ fn declare(builder: &mut MeshBuilder) {
         "asphalt.cycle",
         "road.wear",
         "asphalt.pavement",
+        "asphalt.repair",
         "sidewalk",
         "kerb",
         "utility.cover",

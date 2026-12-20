@@ -891,7 +891,7 @@ pub(super) fn road_furniture_marks(builder: &mut MeshBuilder, road: &Road, surfa
         let c = surface.point(station + along, offset + across, super::level::ROAD + 0.003);
         let d = surface.point(station + along, offset - across, super::level::ROAD + 0.003);
         builder.quad_uv(
-            "asphalt.pavement",
+            "asphalt.repair",
             a,
             b,
             c,

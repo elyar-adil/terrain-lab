@@ -1836,6 +1836,8 @@ fn no_two_ground_surfaces_lie_one_over_the_other_within_a_depth_step() {
             -4
         } else if matches!(material, "kerb" | "asphalt.cycle") {
             -2
+        } else if material == "asphalt.repair" {
+            -1
         } else if material == "block.ground" {
             2
         } else {

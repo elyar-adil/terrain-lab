@@ -483,6 +483,12 @@ export function createMaterials(
     },
     asphaltMap ? 0xffffff : 0x64625e,
   ), "asphalt");
+  // Utility trench cuts follow the crown just 3 mm above the wearing course.
+  // Keep them above asphalt but behind lane paint at grazing angles.
+  applyAntiTiling(standard("asphalt.repair", {
+    map: asphaltMap ?? undefined, roughness: 0.96,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  }, asphaltMap ? new THREE.Color(1.16, 1.13, 1.09) : 0x626264), "asphalt");
   // The shoulder / carriageway sweep wall: weathered, dustier than the road.
   standard("utility.cover", { roughness: 0.66, metalness: 0.36 }, 0x484742);
   standard("asphalt.pavement", { roughness: 0.95 }, 0x6f6c66);
@@ -1694,6 +1700,9 @@ export function beginCityBuild(
         const geometry = geometryFromArrays(piece, mesh);
         const object = new THREE.Mesh(geometry, material);
         object.name = mesh.material;
+        if (mesh.material === "road.wear" || mesh.material === "asphalt.repair") {
+          object.userData.noOcclusion = true;
+        }
         object.castShadow = mesh.castShadow;
         object.receiveShadow = mesh.receiveShadow;
         // Static geometry is not instanced, so its own bounds are correct.
