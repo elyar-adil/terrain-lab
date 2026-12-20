@@ -719,6 +719,22 @@ pub fn derive(
         })
         .collect();
 
+    // A merged road can turn many corners. Keep each ground segment in
+    // metres so a bridge meets the street where the mesh actually lies.
+    let mut ground_segments = Vec::new();
+    for road in hd_roads.iter().filter(|r| r.layer == 0) {
+        let mut points = road.centreline.iter().map(|p| {
+            let [x, z] = frame.to_local(*p);
+            Vec2::new(x, z)
+        });
+        if let Some(mut a) = points.next() {
+            for b in points {
+                ground_segments.push((a, b, sections[&road.id].width_metres));
+                a = b;
+            }
+        }
+    }
+
     // --- roads ---------------------------------------------------------------
     for hd in hd_roads {
         let Some(sd) = sd_by_id.get(&hd.id) else {
@@ -845,7 +861,7 @@ pub fn derive(
         let mut fall_start = full_length * 0.6;
         let mut crosses_road = false;
         if elevated {
-            let crossings = crossing_stations(sd_roads, &sections, &local, hd.id);
+            let crossings = crossing_stations(&path_points, full_length, &ground_segments);
             crosses_road = !crossings.is_empty();
             if crossings.is_empty() {
                 // A pure river crossing has nothing to attach to, so the plateau
@@ -2782,71 +2798,32 @@ fn lerp_height(from: f32, to: f32, t: f32) -> f32 {
     from + (to - from) * t
 }
 
-/// Stations where `id`'s segment crosses a road on a different layer, with the
-/// crossed road's width.  Used to place a bridge's plateau.
-fn crossing_stations(
-    sd_roads: &[SdRoad],
-    sections: &HashMap<u32, RoadCrossSection>,
-    local: &[Vec2],
-    id: u32,
-) -> Vec<(f32, f32)> {
-    let Some(road) = sd_roads.iter().find(|road| road.id == id) else {
-        return Vec::new();
-    };
-    let (Some(a), Some(b)) = (
-        local.get(road.from as usize).copied(),
-        local.get(road.to as usize).copied(),
-    ) else {
-        return Vec::new();
-    };
-    let length = a.distance(b);
-    if length < 1.0e-3 {
-        return Vec::new();
-    }
+/// Station and width of each street under a bridge. Use arc length on
+/// the same densified centreline that receives the elevation profile.
+fn crossing_stations(deck: &[Vec2], length: f32, ground: &[(Vec2, Vec2, f32)]) -> Vec<(f32, f32)> {
     let mut result = Vec::new();
-    for other in sd_roads {
-        if other.id == id {
-            continue;
+    let mut start = 0.;
+    for pair in deck.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        let size = a.distance(b);
+        let (x0, x1) = (a.x.min(b.x), a.x.max(b.x));
+        let (z0, z1) = (a.y.min(b.y), a.y.max(b.y));
+        for &(c, d, width) in ground {
+            if c.x.min(d.x) > x1 || c.x.max(d.x) < x0 || c.y.min(d.y) > z1 || c.y.max(d.y) < z0 {
+                continue;
+            }
+            if let Some((t, _)) = segment_intersection(a, b, c, d) {
+                let station = start + t * size;
+                // An at-grade connection at either abutment is not an
+                // underpass. Interior polyline vertices remain eligible.
+                if station > length * 0.01 && station < length * 0.99 {
+                    result.push((station, width));
+                }
+            }
         }
-        let (Some(c), Some(d)) = (
-            local.get(other.from as usize).copied(),
-            local.get(other.to as usize).copied(),
-        ) else {
-            continue;
-        };
-        // Only a road on a *different* level creates a vertical conflict; a
-        // same-level crossing is a junction, not a bridge constraint.
-        if crossing_layers_are_compatible(sd_roads, id, other.id) {
-            continue;
-        }
-        let Some((t, _)) = segment_intersection(a, b, c, d) else {
-            continue;
-        };
-        if !(0.01..0.99).contains(&t) {
-            continue;
-        }
-        let width = sections
-            .get(&other.id)
-            .map(|section| section.width_metres)
-            .unwrap_or(20.0);
-        result.push((t * length, width));
+        start += size;
     }
     result
-}
-
-/// A crossing needs vertical separation only when one of the two roads is
-/// elevated.  `urban` already split same-level crossings into shared nodes, so
-/// at this point any remaining intersection is either a genuine bridge or a
-/// genuine at-grade junction.
-fn crossing_layers_are_compatible(sd_roads: &[SdRoad], a: u32, b: u32) -> bool {
-    let layer = |id: u32| {
-        sd_roads
-            .iter()
-            .find(|road| road.id == id)
-            .map(|road| road.bridge)
-            .unwrap_or(false)
-    };
-    layer(a) == layer(b)
 }
 
 pub fn segment_intersection(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> Option<(f32, f32)> {
@@ -3100,6 +3077,20 @@ mod tests {
     use super::*;
     use crate::spec::JunctionSpec;
     use urban::{ModernChinaSpec, generate_modern_chinese_city};
+
+    #[test]
+    fn bridge_clearance_follows_curves_and_measures_along_the_deck() {
+        let p = Vec2::new;
+        let deck = [p(0., 0.), p(0., 100.), p(100., 100.), p(100., 0.)];
+        // One street through the empty chord, one through the actual span
+        // and an approach touching the abutment.
+        let streets = [
+            (p(20., -5.), p(20., 5.), 9.),
+            (p(35., 80.), p(35., 110.), 14.),
+            (p(-5., 0.), p(5., 0.), 10.),
+        ];
+        assert_eq!(crossing_stations(&deck, 300., &streets), vec![(135., 14.)]);
+    }
 
     /// The default-radius cities the grade report is quoted for.
     const SEEDS: [u32; 3] = [42, 1, 7];

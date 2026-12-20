@@ -1302,7 +1302,7 @@ pub fn office_elevation(seed: u32, skin: OfficeSkin, cladding: [f32; 3]) -> Elev
 /// than the vertex alpha can address reuses the earliest ones.
 #[derive(Debug, Default)]
 pub struct FacadeTable {
-    rows: Vec<Elevation>,
+    pub(crate) rows: Vec<Elevation>,
     designs: HashMap<u64, Design>,
     ids: HashMap<u64, [u8; 3]>,
     offices: HashMap<u64, u8>,

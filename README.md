@@ -7,6 +7,13 @@ cargo run --release -- generate crates/native/beijing.json district
 cargo run --release -- render district/city.json district/view.json preview.png
 ```
 
+用原生桌面工作台查看和编辑机位，或从界面直接生成新城市。载入项目时可以再指定一份机位文件。
+
+```sh
+cargo run --release --locked -p terrain-lab --features gui -- gui
+cargo run --release --locked -p terrain-lab --features gui -- gui district/city.json district/view.json
+```
+
 项目的最终视觉验收标准见 [`QUALITY_BAR.md`](QUALITY_BAR.md)：生成的无人自然区域与同尺度真实卫星影像进行盲测时，人类观察者应无法可靠区分。
 
 ## 项目能力（含旧版界面）

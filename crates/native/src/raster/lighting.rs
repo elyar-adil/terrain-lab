@@ -9,6 +9,7 @@ pub(super) struct Surface {
     pub p: V,
     pub n: V,
     pub color: V,
+    pub emission: V,
     pub glass: bool,
     pub roughness: f32,
     pub leaf: bool,
@@ -136,13 +137,29 @@ fn filter(light: &mut Vec<V>, surfaces: &[Surface], w: usize, h: usize) {
         std::mem::swap(light, &mut tmp);
     }
 }
-fn display(v: V) -> V {
+// Two-component clear sky approximation. Low angles increase optical path
+// length. A forward scattering lobe lifts the horizon near the sun.
+pub(super) fn atmosphere(d: V, sun: V) -> V {
+    let h = d.y.max(0.);
+    let mu = d.dot(sun).clamp(-1., 1.);
+    let air = 1. - (-0.18 / (h + 0.035)).exp();
+    let rayleigh = V::new(0.072, 0.26, 0.65) * (0.94 + 0.29 * mu * mu);
+    let mie = (1. - 0.74 * 0.74) / (1. + 0.74 * 0.74 - 1.48 * mu).powf(1.5);
+    rayleigh.lerp(V::new(0.98, 1.16, 1.39), air * air)
+        + V::new(1., 0.93, 0.77) * (0.081 * mie + 160. * ((mu - 0.999977) * 80000.).clamp(0., 1.))
+}
+
+pub(super) fn display(v: V) -> V {
     // Soft shoulder in linear space followed by display gamma.
-    let f = |x: f32| (x * (1. + x * 0.12) / (1. + 0.73 * x)).max(0.).sqrt() * 255.;
+    let f = |x: f32| {
+        let x = x.max(0.) * 1.36;
+        let compressed = x * (1. + 0.17 * x) / (1. + x + 0.17 * x * x);
+        compressed.powf(1. / 2.2) * 255.
+    };
     V::new(f(v.x), f(v.y), f(v.z))
 }
 pub(super) fn resolve(
-    scene: &Scene,
+    scene: Option<&Scene>,
     surfaces: &[Surface],
     depth: &[f32],
     shadow: &Shadow,
@@ -156,6 +173,9 @@ pub(super) fn resolve(
             if s.n == V::default() {
                 return V::default();
             }
+            let Some(scene) = scene else {
+                return sky(UP) * (0.42 + s.n.y.max(0.) * 0.48) + V::new(0.08, 0.07, 0.055);
+            };
             let mut li = V::default();
             for k in 0..view.samples {
                 let mut seed =
@@ -165,12 +185,14 @@ pub(super) fn resolve(
             li / view.samples as f32
         })
         .collect();
-    filter(
-        &mut light,
-        surfaces,
-        img.width() as usize,
-        img.height() as usize,
-    );
+    if scene.is_some() {
+        filter(
+            &mut light,
+            surfaces,
+            img.width() as usize,
+            img.height() as usize,
+        );
+    }
     img.as_mut()
         .par_chunks_exact_mut(3)
         .enumerate()
@@ -186,25 +208,34 @@ pub(super) fn resolve(
                 // Thin leaves transmit some sunlight from the opposite side.
                 diffuse = diffuse + sun(shadow, s.p, -s.n) * 0.38 + sky(UP) * 0.10;
             }
-            let mut color = mul(linear(s.color), diffuse);
+            let mut color = mul(linear(s.color), diffuse) + s.emission;
             if s.roughness < 1. {
                 color = color + direct * highlight(s.n, eye, -shadow.cam.forward, s.roughness);
             }
-            if s.glass {
+            // Clearcoat retains reflected sky even over very dark vehicle paint.
+            if s.glass || s.roughness <= 0.27 {
                 let cosine = eye.dot(s.n).clamp(0., 1.);
                 let ray = s.n * (2. * cosine) - eye;
-                let spec = match scene.trace(s.p + s.n * 0.035, ray, 850.) {
+                let spec = match scene.and_then(|scene| scene.trace(s.p + s.n * 0.035, ray, 850.)) {
                     Some(hit) => mul(
                         linear(hit.color),
                         sun(shadow, hit.p, hit.n) + sky(hit.n) * 0.55,
                     ),
-                    None => sky(ray),
+                    None => {
+                        if ray.y < 0. {
+                            sky(ray)
+                        } else {
+                            atmosphere(ray, -shadow.cam.forward)
+                        }
+                    }
                 };
-                let fresnel = 0.105 + 0.895 * (1. - cosine).powi(5);
+                let f0 = if s.glass { 0.14 } else { 0.052 };
+                let fresnel = f0 + (1. - f0) * (1. - cosine).powi(5);
                 color = color.lerp(spec, fresnel);
             }
-            let haze = 1. - (-depth[i] / 1350.).exp();
-            pixel.copy_from_slice(&rgb(display(color).lerp(V::new(182., 198., 214.), haze)).0);
+            let haze = 1. - (-depth[i] / 2650.).exp();
+            let air = V::new(0.82, 0.97, 1.18);
+            pixel.copy_from_slice(&rgb(display(color.lerp(air, haze) * view.exposure.exp2())).0);
         });
 }
 
@@ -226,6 +257,7 @@ mod tests {
         };
         let mut scene = Scene::default();
         let vertex = |y, z| Vertex {
+            shading: V::default(),
             p: V::new(-1., y, z),
             uv: V::default(),
         };
@@ -263,6 +295,25 @@ mod physical_tests {
             assert_eq!(highlight(UP, eye, -UP, r), 0.);
             assert!(highlight(UP, eye, UP, r).is_finite());
             assert!(highlight(UP, UP, UP, r) > highlight(UP, eye, UP, r));
+        }
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+    #[test]
+    fn sun_is_finite_and_neutral_ramp_stays_monotone() {
+        let s = V::new(0.05, 0.01, 1.).normalized_or_up();
+        let glare = atmosphere(s, s);
+        assert!(glare.is_finite() && glare.x > atmosphere(-s, s).x);
+        let mut last = 0.;
+        for stop in -14..=14 {
+            let x = 2_f32.powi(stop);
+            let c = display(V::new(x, x, x));
+            assert!(c.is_finite() && c.x >= last && c.x <= 255.);
+            assert_eq!(c.x, c.z);
+            last = c.x;
         }
     }
 }

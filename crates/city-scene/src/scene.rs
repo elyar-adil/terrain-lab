@@ -339,10 +339,27 @@ pub fn build_city_scene_tile(
 }
 
 /// Native consumers take ownership of the raw buffers before transport encoding.
-pub fn native_geometry(city: &ModernCity, mut budget: SceneBudget) -> (SceneGeometry, SceneStats) {
-    let mut raw = SceneGeometry::default();
+pub fn native_geometry(city: &ModernCity, budget: SceneBudget) -> (SceneGeometry, SceneStats) {
+    let (raw, stats) = native_scene(city, derive_city(city), budget);
+    (raw.geometry, stats)
+}
+
+#[derive(Default)]
+pub struct NativeScene {
+    pub geometry: SceneGeometry,
+    pub elevations: Vec<crate::facades::cn_grammar::Elevation>,
+}
+
+/// Build against a network cut from the complete city, so that the
+/// elevation of a viaduct node does not depend on camera clipping.
+pub fn native_scene(
+    city: &ModernCity,
+    network: Network,
+    mut budget: SceneBudget,
+) -> (NativeScene, SceneStats) {
+    let mut raw = NativeScene::default();
     budget.standard_textures = false;
-    let scene = build_scene(derive_city(city), city, None, budget, Some(&mut raw));
+    let scene = build_scene(network, city, None, budget, Some(&mut raw));
     (raw, scene.stats)
 }
 
@@ -353,7 +370,7 @@ fn build_scene(
     city: &ModernCity,
     crop: Option<([f32; 2], [f32; 2])>,
     budget: SceneBudget,
-    raw: Option<&mut SceneGeometry>,
+    raw: Option<&mut NativeScene>,
 ) -> CityScene {
     let mut builder = MeshBuilder::new();
     // The river's water lies below the ground: structures in the channel (bridge
@@ -428,7 +445,7 @@ fn build_scene(
             .sum()
     };
     let streets = street::footprints(&network, buildings::PLATE_UNDER_PAVING);
-    let facade_table = buildings::build_among(
+    let mut facade_table = buildings::build_among(
         &city.blocks,
         &city.parcels,
         &buildings,
@@ -535,8 +552,47 @@ fn build_scene(
             );
         }
     }
+    let encode = raw.is_none();
     let (meshes, instances) = if let Some(out) = raw {
-        *out = geometry;
+        let mut lights = MeshBuilder::new();
+        for (rig, aspect) in signals.iter().zip(&traffic_state.aspects) {
+            for lamp in &rig.lamps {
+                let [x, y, z] = lamp.position;
+                let mat = if lamp.aspect == *aspect {
+                    ["signal.red", "signal.amber", "signal.green"][lamp.aspect as usize]
+                } else {
+                    "signal.off"
+                };
+                // The lens centre in the rig sits just in front of the housing.
+                // Orient a circular lens normal to the approach.
+                let Some(road) = network.road(rig.road) else {
+                    continue;
+                };
+                let path = &road.carriageway;
+                let near = |s| {
+                    let p = path.offset_at(s, 0., 0.);
+                    (p.x - x).hypot(p.z - z)
+                };
+                let start = near(0.) < near(path.length());
+                let d = if start {
+                    path.tangent_at(0.)
+                } else {
+                    -path.tangent_at(path.length())
+                };
+                let at = crate::math::Vec3::new(x + d.x * 0.145, y, z + d.y * 0.145);
+                let normal = crate::math::Vec3::new(d.x, 0., d.y);
+                let ring: Vec<_> = (0..16)
+                    .map(|k| {
+                        let (s, c) = (std::f32::consts::TAU * k as f32 / 16.).sin_cos();
+                        at + crate::math::Vec3::new(-d.y * c, s, d.x * c) * 0.127
+                    })
+                    .collect();
+                lights.fan(mat, &ring, None, normal);
+            }
+        }
+        geometry.meshes.extend(lights.build().meshes);
+        out.geometry = geometry;
+        out.elevations = std::mem::take(&mut facade_table.rows);
         (Vec::new(), Vec::new())
     } else {
         encode_geometry(geometry)
@@ -548,7 +604,9 @@ fn build_scene(
     };
     // The procedural facade's elevation table, which only exists once the
     // buildings have drawn their designs.
-    texture_set.push(facade_table.bake());
+    if encode {
+        texture_set.push(facade_table.bake());
+    }
     let textures = encode_textures(&texture_set);
 
     // A tile keeps the signals of its own junctions, with their aspects, and

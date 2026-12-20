@@ -569,28 +569,82 @@ fn phone_kiosk(builder: &mut MeshBuilder, key: &str) {
     }
 }
 
-/// A three-metre pedestrian-railing segment: two rails and a post.
+/// A welded three-metre panel. Give the rails depth so they remain visible
+/// looking down the street. A half-post at each end closes isolated runs.
 fn railing_segment(builder: &mut MeshBuilder, key: &str) {
     declare(builder);
-    for height in [0.52_f32, 1.02] {
-        builder.quad(
+    for y in [0.22, 1.02] {
+        box_at(builder, key, Vec2::new(0., 0.), y, 3., 0.048, 0.045, 0.);
+    }
+    for x in [-1.48, 1.48] {
+        box_at(builder, key, Vec2::new(x, 0.), 0.53, 0.04, 1.06, 0.065, 0.);
+        box_at(
+            builder,
             key,
-            Vec3::new(-1.5, height, 0.0),
-            Vec3::new(1.5, height, 0.0),
-            Vec3::new(1.5, height + 0.045, 0.0),
-            Vec3::new(-1.5, height + 0.045, 0.0),
-            None,
+            Vec2::new(x, 0.),
+            0.058,
+            0.04,
+            0.116,
+            0.134,
+            0.,
         );
     }
-    bar(
-        builder,
-        key,
-        Vec3::new(-1.5, 0.0, 0.0),
-        Vec3::new(-1.5, 1.06, 0.0),
-        0.022,
-        0.022,
-        5,
-    );
+    for i in 1..18 {
+        let x = -1.5 + i as f32 / 6.;
+        bar(
+            builder,
+            key,
+            Vec3::new(x, 0.24, 0.),
+            Vec3::new(x, 1.0, 0.),
+            0.011,
+            0.011,
+            4,
+        );
+    }
+}
+
+/// Mount the ends, rather than the midpoint, on the kerb line. The horizontal
+/// span follows mitres and widening while panel height stays independent.
+fn railing_run(
+    builder: &mut MeshBuilder,
+    road: &crate::network::Road,
+    offset: f32,
+    margin: f32,
+    median: bool,
+) -> usize {
+    let path = &road.carriageway;
+    let run = path.length() - 2. * margin;
+    if run < 1.2 {
+        return 0;
+    }
+    let count = (run / 3.).round().max(1.) as usize;
+    let (base, height, tint) = if median {
+        (level::MEDIAN, 0.89, [1.04, 1.02, 0.96])
+    } else {
+        (level::KERB, 1., [1.; 3])
+    };
+    let point = |i| {
+        let s = margin + run * (i as f32 / count as f32);
+        path.offset_at(s, road.kerbside(s, offset), 0.)
+    };
+    let mut placed = 0;
+    for i in 0..count {
+        let a = point(i);
+        let b = point(i + 1);
+        let direction = Vec2::new(b.x - a.x, b.z - a.z);
+        let length = direction.length();
+        if !(0.5..=5.).contains(&length) {
+            continue;
+        }
+        let mid = (a + b) * 0.5;
+        let mut instance =
+            Instance::new(mid.x, base + mid.y, mid.z, yaw_along_x(direction), 1., tint);
+        instance.scale_x = length / 3.;
+        instance.scale_y = height;
+        builder.add_instance("furniture/railing", instance);
+        placed += 1;
+    }
+    placed
 }
 
 /// A blue guide sign on two posts, facing along the street.
@@ -1167,47 +1221,13 @@ pub fn place(network: &Network, builder: &mut MeshBuilder, seed: u32) -> Furnitu
             // from trying to cross six lanes.
             if road.class == ModernRoadClass::Arterial {
                 for side in [-1.0_f32, 1.0] {
-                    let offset = side * (kerb + 0.35);
-                    let mut station = 8.0;
-                    while station < length - 8.0 {
-                        let point = path.offset_at(station, road.kerbside(station, offset), 0.0);
-                        builder.add_instance(
-                            "furniture/railing",
-                            Instance::new(
-                                point.x,
-                                level::KERB,
-                                point.z,
-                                yaw_along_x(path.tangent_at(station)),
-                                1.0,
-                                [1.0, 1.0, 1.0],
-                            ),
-                        );
-                        output.railings += 1;
-                        station += 3.0;
-                    }
+                    output.railings += railing_run(builder, road, side * (kerb + 0.35), 7., false);
                 }
             }
             if section.has_median() {
-                let offset = section.median_metres * 0.5 + 0.24;
-                let mut station = 6.0;
-                while station < length - 6.0 {
-                    let point = path.offset_at(station, road.kerbside(station, offset), 0.0);
-                    builder.add_instance(
-                        "furniture/railing",
-                        Instance::new(
-                            point.x,
-                            level::MEDIAN + 0.02,
-                            point.z,
-                            yaw_along_x(path.tangent_at(station)),
-                            0.82,
-                            // Galvanised, and a touch warmer than the footway
-                            // railings so the two lines are distinguishable.
-                            [1.04, 1.02, 0.96],
-                        ),
-                    );
-                    output.railings += 1;
-                    station += 3.0;
-                }
+                // The kerb is the outer limit, not the centre of a post.
+                let offset = (section.median_metres * 0.5 - 0.12).max(0.);
+                output.railings += railing_run(builder, road, offset, 5., true);
             }
             // A guide sign and a crossing sign on the approach to each junction.
             for at_start in [true, false] {

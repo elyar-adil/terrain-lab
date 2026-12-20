@@ -253,6 +253,7 @@ mod tests {
         let mut s = Scene::default();
         for i in (1..20).rev() {
             let p = |x, y| Vertex {
+                shading: V::default(),
                 p: V::new(x, y, i as f32),
                 uv: V::default(),
             };

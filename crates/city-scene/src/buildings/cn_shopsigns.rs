@@ -141,6 +141,49 @@ fn hash01(key: u32, salt: i32) -> f32 {
     hash_u32(key, salt, 17)
 }
 
+/// Frontage categories select the layout behind the glass. Store this
+/// small tag in the unused low bits of the red shop seed channel.
+pub(super) fn interior_tag(p0: Vec2, p1: Vec2) -> f32 {
+    let key = place_key((p0 + p1) * 0.5);
+    let board = cn_signs::pick_board(if p0.distance(p1) > 6.4 { 2 } else { 1 }, key, false);
+    let tag = if ["棋", "足浴", "发", "美", "诊", "银", "教育"]
+        .iter()
+        .any(|c| board.text.contains(c))
+    {
+        1
+    } else if [
+        "奶",
+        "茶",
+        "咖",
+        "面",
+        "肉",
+        "餐",
+        "饺",
+        "烤",
+        "鸡",
+        "饭",
+        "食",
+        "锅",
+        "糕",
+        "汉堡",
+        "麦当劳",
+        "肯德基",
+    ]
+    .iter()
+    .any(|c| board.text.contains(c))
+    {
+        2
+    } else if ["服饰", "服装", "鞋", "衣", "装"]
+        .iter()
+        .any(|c| board.text.contains(c))
+    {
+        3
+    } else {
+        0
+    };
+    1. - tag as f32 / 255.
+}
+
 /// Dress one shop unit `p0 → p1` on a wall facing `out` with its signs.
 /// Returns `false` when the unit is too narrow for a legible board, in which
 /// case the caller keeps the shopfront tile's own lettering.

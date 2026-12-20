@@ -45,9 +45,9 @@
 //!   under a window, a blind down in one opening and not the next. A facade
 //!   where every window is identical reads as a texture, not a building.
 
-pub(crate) mod cn_grammar;
+pub mod cn_grammar;
 pub(crate) mod cn_shopfront;
-pub(crate) mod cn_signs;
+pub mod cn_signs;
 pub(crate) mod designs;
 pub(crate) mod ground_floor;
 pub(crate) mod tile;

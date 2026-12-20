@@ -214,7 +214,9 @@ fn real_dimensions(species: &Species, variant: u16, rng: &mut Rng) -> (f32, f32,
             * (1.0
                 - (height - species.height_m.0)
                     / (species.height_m.1 - species.height_m.0).max(0.1));
-    let trunk = lerp_between(species.trunk_m, (0.84, 1.00), rng) * stocky;
+    // The mature maximum is an exceptional specimen. Limit nursery trees by
+    // stem slenderness before the grower adds the root flare.
+    let trunk = (lerp_between(species.trunk_m, (0.12, 0.65), rng) * stocky).min(height / 55.0);
     (height, crown, trunk)
 }
 

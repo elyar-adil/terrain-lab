@@ -338,77 +338,71 @@ pub(super) fn hung_condenser(map: &WallMap, u: f32, y: f32, builder: &mut MeshBu
 }
 
 /// The shop storey (底商): the shopfront run of [`crate::facades::cn_shopfront`]
-/// all round the plan, continuing round corners, with each shop's signboard
+/// around the plan, divided at corners, with each shop's signboard
 /// built as a board standing off the wall whose face carries the lettering.
 pub(super) fn ground_shops(plan: &[Vec2], building: &ModernBuilding, builder: &mut MeshBuilder) {
-    use crate::facades::cn_shopfront::{SHOPFRONT, SIGN_Y0, SIGN_Y1, shop_spans};
-    let tile_w = crate::facades::GROUND_FLOOR_TILE_W;
-    // A per-building seed for the shop interiors, carried as a near-white
-    // vertex colour (the tile has no paint class, so it tints nothing).
-    let seed = [1.0, 0.9 + 0.1 * hash_u32(building.id, 271, 5), 1.0];
+    use crate::facades::cn_shopfront::{SHOPFRONT, SIGN_Y0, shop_spans};
+    let spans = shop_spans();
     let centre = ring_centroid(plan);
-    let v_sign0 = (GROUND_STOREY_M - SIGN_Y1) / GROUND_STOREY_M;
-    let v_sign1 = (GROUND_STOREY_M - SIGN_Y0) / GROUND_STOREY_M;
-    let mut u_run = hash_u32(building.id, 273, 5) * tile_w;
     for index in 0..plan.len() {
-        let a = plan[index];
-        let b = plan[(index + 1) % plan.len()];
+        let (a, b) = (plan[index], plan[(index + 1) % plan.len()]);
         let length = a.distance(b);
-        if length <= 1.0e-3 {
+        if length < 0.001 {
             continue;
         }
-        let along = (b - a) / length;
-        let mut out = Vec2::new(along.y, -along.x);
-        if out.dot((a + b) * 0.5 - centre) < 0.0 {
-            out = -out;
-        }
-        let u0 = u_run;
-        let u1 = u0 + length;
-        u_run = u1;
-        builder.quad_uv(
-            SHOPFRONT,
-            Vec3::from_plan(a, level::GROUND),
-            Vec3::from_plan(b, level::GROUND),
-            Vec3::from_plan(b, level::GROUND + GROUND_STOREY_M),
-            Vec3::from_plan(a, level::GROUND + GROUND_STOREY_M),
-            [(u0, 1.0), (u1, 1.0), (u1, 0.0), (u0, 0.0)],
-            Some(seed),
-        );
-        if length < 2.5 {
+        let out = edge_out(a, b, centre);
+        let right = Vec2::new(out.y, -out.x);
+        let start = if (b - a).dot(right) > 0. { a } else { b };
+        let bottom = level::GROUND;
+        let top = bottom + GROUND_STOREY_M;
+        if length < 2.85 {
+            builder.wall(PAINT, a, b, bottom, top, Some([0.52, 0.50, 0.47]));
             continue;
         }
-        // The signboards, shop by shop, clipped to this wall.
-        let first = (u0 / tile_w).floor() as i32;
-        let last = (u1 / tile_w).floor() as i32;
-        for tile in first..=last {
-            for (x0, x1) in shop_spans() {
-                let sa = (tile as f32 * tile_w + x0 + 0.04).max(u0 + 0.3);
-                let sb = (tile as f32 * tile_w + x1 - 0.04).min(u1 - 0.3);
-                if sb - sa < 1.2 {
-                    continue;
-                }
-                let p0 = a + along * (sa - u0);
-                let p1 = a + along * (sb - u0);
-                if super::cn_shopsigns::shop_signs(builder, p0, p1, out, seed) {
-                    continue;
-                }
-                projection(
-                    builder,
-                    "trim.dark",
-                    None,
-                    p0,
-                    p1,
-                    out,
-                    0.22,
-                    level::GROUND + SIGN_Y0,
-                    level::GROUND + SIGN_Y1,
-                    Some((
-                        SHOPFRONT,
-                        [(sa, v_sign1), (sb, v_sign1), (sb, v_sign0), (sa, v_sign0)],
-                        seed,
-                    )),
-                );
-            }
+        // Subdivide each elevation into complete shop units. A door or a
+        // fascia must never turn a corner or end at half a character.
+        let bays = (length / crate::facades::GROUND_FLOOR_BAY_W)
+            .round()
+            .max(1.) as usize;
+        let pitch = length / bays as f32;
+        let mut i = 0;
+        while i < bays {
+            let key = (index * 1024 + i) as i32;
+            let wide = i + 1 < bays && hash_u32(building.id, 273, key) < 0.38;
+            let count = if wide { 2 } else { 1 };
+            let mut choices = spans.iter().filter(|(l, r)| (*r - *l > 6.) == wide);
+            let k = (hash_u32(building.id, 277, key) * choices.clone().count() as f32) as usize;
+            let &(u0, u1) = choices.nth(k).unwrap_or(&spans[0]);
+            let left = start + right * (pitch * i as f32);
+            let end = left + right * (pitch * count as f32);
+            let p0 = left + right * 0.045;
+            let p1 = end - right * 0.045;
+            let tag = super::cn_shopsigns::interior_tag(p0, p1);
+            let seed = [tag, 0.9 + 0.1 * hash_u32(building.id, 271, key), 1.];
+            let y = bottom + SIGN_Y0;
+            let v = 1. - SIGN_Y0 / GROUND_STOREY_M;
+            let inlay = 0.12 + 0.18 * hash_u32(building.id, 281, key);
+            let l = left + right * 0.09;
+            let r = end - right * 0.09;
+            let stone = Some([0.42, 0.40, 0.36]);
+            // Recess the glazing behind the stone jambs, soffit and sill.
+            projection(
+                builder,
+                TRIM,
+                stone,
+                l,
+                r,
+                out,
+                -inlay,
+                bottom,
+                y,
+                Some((SHOPFRONT, [(u0, 1.), (u1, 1.), (u1, v), (u0, v)], seed)),
+            );
+            builder.wall(TRIM, left, l, bottom, y, stone);
+            builder.wall(TRIM, r, end, bottom, y, stone);
+            builder.wall(TRIM, left, end, y, top, stone);
+            super::cn_shopsigns::shop_signs(builder, p0, p1, out, seed);
+            i += count;
         }
     }
 }

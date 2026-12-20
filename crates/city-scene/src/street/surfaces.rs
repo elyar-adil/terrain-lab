@@ -860,6 +860,30 @@ pub(super) fn road_furniture_marks(builder: &mut MeshBuilder, road: &Road, surfa
     if width < 1.6 {
         return;
     }
+    // A shallow cast iron inlet follows each gutter, including its widening.
+    // Keep the first and last few metres clear for dropped kerbs and crossings.
+    if road.has_sidewalk() {
+        let mut drains = Rng::new(road.id ^ 0x44fe_a7d1);
+        for side in [-1., 1.] {
+            let mut s = drains.range(10., 21.);
+            let step = drains.range(25., 39.);
+            while s < surface.length - 9. {
+                let at = |ds, offset| {
+                    surface.point(s + ds, side * (surface.half - offset), super::level::COVER)
+                };
+                builder.quad_uv(
+                    "utility.drain",
+                    at(-0.38, 0.05),
+                    at(-0.38, 0.44),
+                    at(0.38, 0.44),
+                    at(0.38, 0.05),
+                    [(0., 0.), (1., 0.), (1., 1.), (0., 1.)],
+                    None,
+                );
+                s += step;
+            }
+        }
+    }
     // Covers follow a buried service run, away from medians, cycle lanes
     // and kerbs. Keep the same alignment along a bend and follow the crown.
     let side = if rng.chance(0.5) { 1.0 } else { -1.0 };

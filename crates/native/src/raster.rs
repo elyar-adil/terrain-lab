@@ -1,7 +1,11 @@
 //! Two-pass CPU rasterizer. City coordinates and both depth buffers are metres.
 mod bvh;
+mod facade;
 mod lighting;
+mod signs;
+mod street;
 use super::View;
+use city_scene::facades::cn_grammar::Elevation;
 use lighting::Surface;
 fn mul(a: V, b: V) -> V {
     V::new(a.x * b.x, a.y * b.y, a.z * b.z)
@@ -65,30 +69,39 @@ impl Shadow {
     fn visibility(&self, p: V) -> f32 {
         let q = self.cam.project(p);
         let mut lit = 0.;
-        for j in -1..=1 {
-            for i in -1..=1 {
-                let x = (q.x as i32 + i) as u32;
-                let y = (q.y as i32 + j) as u32;
+        let mut total = 0.;
+        let qx = (q.x - 0.5).floor() as i32;
+        let qy = (q.y - 0.5).floor() as i32;
+        for j in -1..=2 {
+            for i in -1..=2 {
+                let x = (qx + i) as u32;
+                let y = (qy + j) as u32;
+                let dx = (qx + i) as f32 + 0.5 - q.x;
+                let dy = (qy + j) as f32 + 0.5 - q.y;
+                let weight = (2. - dx.abs()) * (2. - dy.abs());
+                total += weight;
                 if x >= self.cam.w
                     || y >= self.cam.h
                     || self.z[(y * self.cam.w + x) as usize] + 0.22 >= q.z
                 {
-                    lit += 1.;
+                    lit += weight;
                 }
             }
         }
-        lit / 9.
+        lit / total
     }
 }
 #[derive(Clone, Copy)]
 struct Vertex {
     p: V,
+    shading: V,
     uv: V,
 }
 impl Vertex {
     fn mix(self, b: Self, t: f32) -> Self {
         Self {
             p: self.p.lerp(b.p, t),
+            shading: self.shading.lerp(b.shading, t),
             uv: self.uv.lerp(b.uv, t),
         }
     }
@@ -105,6 +118,7 @@ fn texel(texture: &city_scene::BakedTexture, uv: V) -> (V, u8) {
 }
 
 struct Pass<'a> {
+    elevations: &'a [Elevation],
     textures: &'a [city_scene::BakedTexture],
     current: Option<&'a city_scene::BakedTexture>,
     cam: Camera,
@@ -114,7 +128,13 @@ struct Pass<'a> {
 impl Pass<'_> {
     fn draw<'g>(&mut self, g: &'g SceneGeometry, mut rays: Option<&mut bvh::Scene<'g>>) {
         let identity = Instance::new(0., 0., 0., 0., 1., [1.; 3]);
-        for m in &g.meshes {
+        // A connector ribbon darkens existing asphalt only, never depth or paint.
+        for m in g
+            .meshes
+            .iter()
+            .filter(|m| m.material != "road.wear")
+            .chain(g.meshes.iter().filter(|m| m.material == "road.wear"))
+        {
             let mat = m.material.as_str();
             let leaf = mat.ends_with("#leaf");
             let core = mat.ends_with("#mass");
@@ -124,6 +144,11 @@ impl Pass<'_> {
                 match mat {
                     "asphalt" | "asphalt.cycle" | "asphalt.repair" => "ground/asphalt",
                     "sidewalk" | "block.ground" | "parcel.paving" => "ground/paving",
+                    "tactile.guide" => "tactile/guide",
+                    "tactile.warn" => "tactile/warn",
+                    "marking.crosswalk" => "marking/crosswalk",
+                    "marking.dashed-3-5" => "marking/dashed-3-5",
+                    "marking.dashed-6-9" => "marking/dashed-6-9",
                     _ => mat,
                 }
                 .to_string()
@@ -132,7 +157,7 @@ impl Pass<'_> {
             if (leaf && self.current.is_none())
                 || mat.starts_with("car/far")
                 || mat == "tuft"
-                || mat == "road.wear"
+                || (mat == "road.wear" && !self.cam.perspective)
                 || (!self.cam.perspective && !m.cast_shadow)
             {
                 continue;
@@ -166,7 +191,29 @@ impl Pass<'_> {
                         .uvs
                         .as_ref()
                         .map_or(V::default(), |u| V::new(u[2 * i], u[2 * i + 1], 0.));
-                    vertices.push(Vertex { p: pos, uv });
+                    let mut uv = uv;
+                    if mat == "cnfacade" {
+                        uv.z = m.colors.as_ref().map_or(0., |c| c[i * 4 + 3] as f32);
+                    }
+                    if matches!(mat, "furniture/sign.guide" | "furniture/sign.crossing") {
+                        uv = V::new(p[0], p[1], p[2]);
+                    }
+                    // Transform authored normals by the inverse transpose. This
+                    // preserves continuous paint highlights and rounded leaf clusters.
+                    let shading = if self.cam.perspective && (leaf || mat.starts_with("car/")) {
+                        let q = &m.normals[3 * i..3 * i + 3];
+                        let x = q[0] / ins.scale_x.max(1e-6);
+                        let z = q[2] / ins.scale_z.max(1e-6);
+                        V::new(x * c + z * s, q[1] / ins.scale_y.max(1e-6), z * c - x * s)
+                            .normalized_or_up()
+                    } else {
+                        V::default()
+                    };
+                    vertices.push(Vertex {
+                        p: pos,
+                        uv,
+                        shading,
+                    });
                 }
                 for tri in m.indices.as_chunks::<3>().0 {
                     let ids = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
@@ -177,7 +224,7 @@ impl Pass<'_> {
                     } else {
                         V::new(ins.tint_r, ins.tint_g, ins.tint_b)
                     };
-                    if let Some(scene) = rays.as_deref_mut() {
+                    if let Some(scene) = rays.as_deref_mut().filter(|_| mat != "road.wear") {
                         scene.add(t, mat, tint);
                     }
                     if !proxy_only {
@@ -220,9 +267,14 @@ impl Pass<'_> {
         if x0 >= x1 || y0 >= y1 {
             return;
         }
-        let u = b - a;
-        let v = c - a;
-        let det = u.x * v.y - u.y * v.x;
+        // A pavement crossing the near plane may have a projected vertex
+        // millions of pixels off-screen. Keep the edge products and all three
+        // weights in f64 until after perspective correction. Otherwise a tiny
+        // erroneous weight on the near vertex can pull the ground over a shop.
+        let (ax, ay) = (a.x as f64, a.y as f64);
+        let (ux, uy) = (b.x as f64 - ax, b.y as f64 - ay);
+        let (vx, vy) = (c.x as f64 - ax, c.y as f64 - ay);
+        let det = ux * vy - uy * vx;
         if det.abs() < 1e-6 {
             return;
         }
@@ -230,52 +282,135 @@ impl Pass<'_> {
         if normal.dot(self.cam.eye - t[0].p) < 0. {
             normal = -normal
         }
+        let mut tangent = V::new(normal.z, 0., -normal.x);
+        if matches!(mat, "cnshop/street" | "cnfacade") {
+            for v in &t[1..] {
+                if (v.p - t[0].p).dot(tangent) * (v.uv.x - t[0].uv.x) < 0. {
+                    tangent = -tangent;
+                    break;
+                }
+            }
+        }
+        // Leaf cards sample a random subrectangle of the species atlas.
+        // Feather at the crop, not at the boundary of the complete atlas.
+        let leaf = mat.ends_with("#leaf");
+        let [ua, ub, uc] = t.map(|v| v.uv);
+        let crop = if leaf {
+            let x = ua.x.min(ub.x).min(uc.x);
+            let y = ua.y.min(ub.y).min(uc.y);
+            V::new(x, y, (ua.x.max(ub.x).max(uc.x) - x).max(0.0001).recip())
+        } else {
+            V::default()
+        };
         for y in y0..y1 {
             for x in x0..x1 {
-                let dx = x as f32 + 0.5 - a.x;
-                let dy = y as f32 + 0.5 - a.y;
-                let mut j = (dx * v.y - dy * v.x) / det;
-                let mut k = (dy * u.x - dx * u.y) / det;
+                let dx = x as f64 + 0.5 - ax;
+                let dy = y as f64 + 0.5 - ay;
+                let mut j = (dx * vy - dy * vx) / det;
+                let mut k = (dy * ux - dx * uy) / det;
                 let mut i = 1. - j - k;
-                if i.min(j).min(k) < -1e-5 {
+                if i.min(j).min(k) < -1e-10 {
                     continue;
                 }
                 let z = if self.cam.perspective {
-                    i /= a.z;
-                    j /= b.z;
-                    k /= c.z;
+                    i /= a.z as f64;
+                    j /= b.z as f64;
+                    k /= c.z as f64;
                     let z = (i + j + k).recip();
                     i *= z;
                     j *= z;
                     k *= z;
-                    z
+                    z as f32
                 } else {
-                    i * a.z + j * b.z + k * c.z
+                    (i * a.z as f64 + j * b.z as f64 + k * c.z as f64) as f32
                 };
+                let (i, j, k) = (i as f32, j as f32, k as f32);
                 let idx = (y * self.cam.w + x) as usize;
-                if z >= self.depth[idx] {
+                if z >= self.depth[idx] && mat != "road.wear" {
                     continue;
                 }
                 if let Some(image) = &mut self.output {
                     let uv = t[0].uv * i + t[1].uv * j + t[2].uv * k;
-                    if mat == "marking.crosswalk" && uv.x.rem_euclid(1.2) > 0.58
-                        || mat.starts_with("marking.dashed")
-                            && uv.y.rem_euclid(if mat.ends_with("6-9") { 15. } else { 8. })
-                                > if mat.ends_with("6-9") { 6. } else { 3. }
-                    {
+                    let p = t[0].p * i + t[1].p * j + t[2].p * k;
+                    if mat == "road.wear" {
+                        let under = &mut image[idx];
+                        if under.roughness == 0.68 && under.p.distance(p) < 0.14 {
+                            under.color = under.color * street::wear(uv);
+                        }
                         continue;
                     }
-                    let p = t[0].p * i + t[1].p * j + t[2].p * k;
-                    let (mut color, glass) = material(mat, p, normal, uv, tint);
+                    let normal = if t[0].shading != V::default() {
+                        let n = (t[0].shading * i + t[1].shading * j + t[2].shading * k)
+                            .normalized_or_up();
+                        if n.dot(self.cam.eye - p) < 0. { -n } else { n }
+                    } else {
+                        normal
+                    };
+                    let (mut color, mut glass) = if mat == "cnfacade"
+                        && let Some(row) = self.elevations.get(uv.z.round() as usize)
+                    {
+                        facade::shade(row, uv, tint, p, self.cam.eye - p, normal, tangent)
+                    } else {
+                        material(mat, p, normal, uv, tint)
+                    };
+                    let mut emission = match mat {
+                        "signal.red" => V::new(4., 0.015, 0.008),
+                        "signal.amber" => V::new(3., 1.3, 0.04),
+                        "signal.green" => V::new(0.04, 2.5, 0.78),
+                        m if m.starts_with("car/lens.red") || m.starts_with("car/lamp.rear") => {
+                            V::new(0.25, 0.005, 0.002)
+                        }
+                        m if m.starts_with("car/lens") || m.starts_with("car/lamp.front") => {
+                            V::new(0.045, 0.052, 0.06)
+                        }
+                        _ => V::default(),
+                    };
                     if let Some(texture) = self.current.filter(|_| !mat.ends_with("#mass")) {
                         let (sample, alpha) = texel(texture, uv);
-                        if mat.ends_with("#leaf") {
-                            if alpha < 128 {
+                        if leaf {
+                            let x = (uv.x - crop.x) * crop.z - 0.5;
+                            let y = (uv.y - crop.y) * crop.z - 0.5;
+                            let r = x * x + y * y;
+                            if alpha < 128
+                                || (r > 0.157 && r > 0.157 + 0.136 * hash(x * 34., y * 34.))
+                            {
                                 continue;
                             }
                             color = mul(sample, tint) * 1.30;
                         } else if mat.starts_with("asphalt") {
-                            color = sample * 0.58 + color * 0.39;
+                            color = (sample * 0.56 + color * 0.41) * street::asphalt(p);
+                            if mat == "asphalt.repair" {
+                                color = color * 1.28
+                            }
+                            if mat == "asphalt.cycle" {
+                                color = color * 0.91
+                            }
+                        } else if mat == "cnshop/street" {
+                            if alpha <= 120 {
+                                glass = true;
+                                color = V::new(19., 27., 30.);
+                                emission = street::shop(
+                                    sample,
+                                    alpha,
+                                    p - self.cam.eye,
+                                    normal,
+                                    tangent,
+                                    tint,
+                                );
+                            } else {
+                                color = sample;
+                            }
+                        } else if mat.starts_with("sign/") {
+                            if alpha < 128 {
+                                continue;
+                            }
+                            color = sample;
+                            emission = mul(sample, sample) * (0.26 / (255. * 255.));
+                        } else if mat.starts_with("marking.") || mat.starts_with("tactile.") {
+                            if alpha < 128 {
+                                continue;
+                            }
+                            color = sample;
                         } else {
                             color = color.lerp(sample, 0.8);
                         }
@@ -285,9 +420,15 @@ impl Pass<'_> {
                         "roof" | "roof.tile" | "roof.terracotta" => 0.57,
                         "water" => 0.18,
                         m if m.starts_with("car/body") => 0.27,
+                        m if m.starts_with("car/chrome") || m.starts_with("car/rim") => 0.24,
+                        "metal.ac" | "rail.steel" | "furniture/lamp" => 0.42,
+                        "sidewalk" | "parcel.paving" | "kerb" => 0.76,
+                        "sign/board" | "sign/vert" => 0.52,
+                        _ if glass => 0.15,
                         _ => 1.,
                     };
                     image[idx] = Surface {
+                        emission,
                         roughness,
                         leaf: mat.ends_with("#leaf"),
                         p,
@@ -364,29 +505,109 @@ fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         "sidewalk" | "parcel.paving" | "block.ground" => {
             V::new(154., 148., 137.) * (0.88 + hash(p.x * 2., p.z * 2.) * 0.18)
         }
-        "parcel.green" | "median.plant" | "hedge" | "hedge.clipped" => {
-            V::new(85., 104., 52.) * (0.8 + noise * 0.3)
+        "hedge" | "hedge.clipped" | "median.plant" => {
+            let u = p.x * 0.84 + p.z;
+            let t = street::noise(u * 6., p.y * 8. + p.x) + hash(u * 51., p.y * 39. + p.x * 21.);
+            V::new(69., 88., 37.) * (0.35 + 0.66 * t) * (0.55 + 0.55 * p.y.clamp(0., 1.))
         }
+        "parcel.green" => V::new(85., 104., 52.) * (0.8 + noise * 0.3),
         m if m.ends_with("#mass") => V::new(65., 91., 39.) * (0.6 + noise * 0.65),
-        m if m.ends_with("#bark") => V::new(76., 62., 48.),
+        m if m.ends_with("#bark") => street::bark(p),
+        "kerb" | "treepit.edge" | "treepit.planter" => {
+            V::new(149., 145., 136.) * (0.78 + 0.30 * noise)
+        }
+        "treepit.gravel" => V::new(91., 72., 53.) * (0.5 + hash(p.x * 71., p.z * 71.)),
+        "treepit.grate" | "utility.cover" => {
+            let slot =
+                (p.x + p.z).rem_euclid(0.045) < 0.013 && (p.x - p.z).rem_euclid(0.16) > 0.023;
+            V::new(73., 68., 61.) * if slot { 0.38 } else { 0.78 + 0.35 * noise }
+        }
+        "utility.drain" => {
+            let gap = (0.08..0.92).contains(&uv.x)
+                && (0.06..0.94).contains(&uv.y)
+                && (uv.y * 13.).fract() < 0.56;
+            if gap {
+                V::new(21., 18., 16.)
+            } else {
+                V::new(87., 79., 68.) * (0.82 + noise * 0.33)
+            }
+        }
+        "metal.ac" => V::new(192., 190., 178.) * (0.94 + noise * 0.09),
+        "signal.red" | "signal.green" | "signal.amber" | "signal.off" => V::new(19., 25., 24.),
+        "furniture/sign.roundabout" | "furniture/gantry.board" => V::new(16., 77., 149.),
+        "furniture/sign.glyph" => V::new(226., 223., 211.),
+        "furniture/railing" => V::new(153., 159., 157.),
+        "furniture/lantern" => V::new(173., 32., 26.),
+        "furniture/lamp.globe" => V::new(212., 211., 205.),
+        "furniture/bin" => V::new(62., 82., 79.),
+        "signal.body" => V::new(55., 59., 56.),
+        "rail.steel" | "furniture/lamp" => V::new(133., 141., 142.),
+        "sign/pole" => match ((uv.x + uv.y * 4.).rem_euclid(1.) * 4.) as i32 {
+            0 => V::new(190., 30., 25.),
+            2 => V::new(27., 66., 142.),
+            _ => V::new(218., 216., 205.),
+        },
+        "cnshop/street" => V::new(65., 74., 78.),
         m if m.contains("glass") || m.starts_with("ground/") => {
             glass = true;
             V::new(61., 89., 107.)
         }
-        m if m.starts_with("car/body") => tint * 210. + V::new(20., 20., 20.),
+        m if m.starts_with("car/body") => {
+            V::new(tint.x.sqrt(), tint.y.sqrt(), tint.z.sqrt()) * 216. + V::new(12., 12., 12.)
+        }
+        m if m.starts_with("car/plate") => signs::plate(uv, tint),
+        m if m.starts_with("car/lens.red") || m.starts_with("car/lamp.rear") => {
+            V::new(181., 26., 20.)
+        }
+        m if m.starts_with("car/lamp.amber") => V::new(217., 128., 40.),
+        m if m.starts_with("car/lens") || m.starts_with("car/lamp.front") => {
+            V::new(173., 185., 190.)
+        }
+        m if m.starts_with("car/rim") => tint * 163. + V::new(51., 52., 54.),
+        m if m.starts_with("car/chrome") => V::new(181., 188., 191.),
+        "furniture/sign.guide" | "furniture/sign.crossing" => signs::road(mat, uv),
         m if m.starts_with("car/") || m == "wire" || m == "trim.dark" => V::new(37., 39., 42.),
         "roof.terracotta" | "roof.tile" => V::new(127., 67., 45.),
         "roof" => V::new(108., 103., 95.),
-        "cnres.paint" | "cnres.trim" | "cnshop/street" | "sign/shop" => {
-            tint * 176. + V::new(39., 37., 35.)
-        }
+        "cnres.paint" | "cnres.trim" | "sign/shop" => tint * 176. + V::new(39., 37., 35.),
         _ => V::new(150., 146., 139.),
     };
     (base, glass)
 }
-pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
+fn textures() -> &'static [city_scene::BakedTexture] {
+    static CACHE: std::sync::OnceLock<Vec<city_scene::BakedTexture>> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| {
+        let mut textures = city_scene::leaf_cards::leaf_card_textures(128);
+        textures.extend(city_scene::leaf_cards::plant_card_textures(128));
+        let mut shop = city_scene::facades::cn_shopfront_texture(384);
+        shop.tile_height_m = 1.; // Mesh V spans one storey, U stays in metres.
+        textures.push(shop);
+        textures.extend(signs::native_sign_textures());
+        textures.extend([
+            city_scene::textures::tactile_texture(128, false),
+            city_scene::textures::tactile_texture(128, true),
+            city_scene::textures::crosswalk_texture(256),
+            city_scene::textures::dashed_line_texture(64, 3., 5.),
+            city_scene::textures::dashed_line_texture(64, 6., 9.),
+            city_scene::textures::asphalt_texture(256),
+            city_scene::textures::paving_texture(256),
+        ]);
+        textures.extend(city_scene::textures::ground_floor_textures(256));
+        textures
+    })
+}
+pub fn render(g: &SceneGeometry, elevations: &[Elevation], v: &View) -> RgbImage {
+    frame(g, elevations, v, false)
+}
+
+pub(super) fn frame(
+    g: &SceneGeometry,
+    elevations: &[Elevation],
+    v: &View,
+    preview: bool,
+) -> RgbImage {
     let target = vec(v.target);
-    let size = 3072;
+    let size = if preview { 1024 } else { 3072 };
     let sun = Camera::new(
         target + vec(v.sun).normalized_or_up() * 1500.,
         target,
@@ -400,6 +621,7 @@ pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
         depth: vec![f32::INFINITY; (size * size) as usize],
         current: None,
         textures: &[],
+        elevations: &[],
         output: None,
     };
     pass.draw(g, None);
@@ -407,7 +629,7 @@ pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
         cam: pass.cam,
         z: pass.depth,
     };
-    let aa = if v.width * v.height <= 2_100_000 {
+    let aa = if !preview && v.width * v.height <= 2_100_000 {
         2
     } else {
         1
@@ -427,32 +649,35 @@ pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
             + cam.up * (h as f32 * 0.5 - y as f32)
             + cam.right * (x as f32 - w as f32 * 0.5))
             .normalized_or_up();
-        let haze = V::new(182., 198., 214.);
-        let sky = haze.lerp(V::new(57., 119., 187.), dir.y.clamp(0., 1.).sqrt());
-        let glare = dir.dot(-shadow.cam.forward).max(0.).powi(18);
-        rgb(sky + V::new(80., 68., 51.) * glare)
+        rgb(lighting::display(
+            lighting::atmosphere(dir, -shadow.cam.forward) * v.exposure.exp2(),
+        ))
     });
-    let mut textures = city_scene::leaf_cards::leaf_card_textures(128);
-    textures.extend(city_scene::leaf_cards::plant_card_textures(128));
-    textures.extend([
-        city_scene::textures::asphalt_texture(256),
-        city_scene::textures::paving_texture(256),
-    ]);
-    textures.extend(city_scene::textures::ground_floor_textures(256));
+    let textures = textures();
     let mut surfaces = vec![Surface::default(); (w * h) as usize];
     let mut scene = bvh::Scene::default();
     let mut pass = Pass {
         cam,
         depth: vec![f32::INFINITY; (w * h) as usize],
         current: None,
-        textures: &textures,
+        textures,
+        elevations,
         output: Some(&mut surfaces),
     };
-    pass.draw(g, Some(&mut scene));
+    pass.draw(g, (!preview).then_some(&mut scene));
     let depth = pass.depth;
     let scale = pass.cam.scale;
-    scene.build();
-    lighting::resolve(&scene, &surfaces, &depth, &shadow, &mut img, v);
+    if !preview {
+        scene.build();
+    }
+    lighting::resolve(
+        (!preview).then_some(&scene),
+        &surfaces,
+        &depth,
+        &shadow,
+        &mut img,
+        v,
+    );
     drop(surfaces);
     // Opposing depth samples cancel a continuous slope while retaining contacts.
     for y in 12..h - 12 {
@@ -507,11 +732,13 @@ mod tests {
             depth: vec![f32::INFINITY; 1024],
             current: None,
             textures: &[],
+            elevations: &[],
             output: None,
         }
     }
     fn triangle(z: f32) -> [Vertex; 3] {
         [(-1., -1.), (1., -1.), (0., 1.)].map(|(x, y)| Vertex {
+            shading: V::default(),
             p: V::new(x, y, z),
             uv: V::default(),
         })
@@ -538,8 +765,27 @@ mod tests {
         assert!(p.depth.iter().all(|z| *z >= NEAR - 0.0001));
     }
     #[test]
+    fn distant_paving_cannot_project_above_its_silhouette() {
+        let mut p = pass();
+        let mut face = triangle(-8.);
+        face[0].p = V::new(-1800., -1., -NEAR);
+        face[1].p = V::new(1800., -1., -NEAR);
+        face[2].p = V::new(0., -1., -8.);
+        p.clip(face, "sidewalk", V::default());
+        for (y, row) in p.depth.as_chunks::<32>().0.iter().enumerate() {
+            for &z in row {
+                if y < 18 {
+                    assert!(z.is_infinite());
+                } else {
+                    assert!((z - 16. / (y as f32 + 0.5 - 16.)).abs() < 0.001);
+                }
+            }
+        }
+    }
+    #[test]
     fn reject_degenerate_view() {
         let v = View {
+            exposure: 0.,
             bounces: 2,
             samples: 1,
             eye: [0., 1., 0.],
