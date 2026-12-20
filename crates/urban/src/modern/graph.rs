@@ -432,6 +432,13 @@ fn grid_offsets(
             if pos.abs() >= half {
                 break;
             }
+            // Count the distance to a road that actually exists. Suppressing
+            // a grid line at the ring must not reset the service interval.
+            // Keep legacy layouts stable for the other city styles.
+            let suppressed = skip.iter().any(|a| (pos.abs() - a).abs() < step * 0.4);
+            if suppressed && frame.spec.style == crate::CityStyle::ChineseModern {
+                continue;
+            }
             let class = if since_art >= 420.0 * (0.8 + 0.4 * modern_hash(seed, i, salt, 743)) {
                 since_art = 0.0;
                 since_col = 0.0;
@@ -442,7 +449,7 @@ fn grid_offsets(
             } else {
                 ModernRoadClass::Local
             };
-            if skip.iter().any(|a| (pos.abs() - a).abs() < step * 0.4) {
+            if suppressed {
                 continue;
             }
             lines.push((pos, class));

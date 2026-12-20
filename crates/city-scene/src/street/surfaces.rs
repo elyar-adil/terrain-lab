@@ -165,7 +165,7 @@ pub(super) fn road_surface(
 
     if !road.has_sidewalk() {
         median_and_hazard(builder, road, &surface, spec);
-        road_furniture_marks(builder, road, &surface, spec);
+        road_furniture_marks(builder, road, &surface);
         return;
     }
     let cut = dropped_kerb(&surface, road.class, spec, road.walk_start, road.walk_end);
@@ -353,7 +353,7 @@ pub(super) fn road_surface(
     }
 
     median_and_hazard(builder, road, &surface, spec);
-    road_furniture_marks(builder, road, &surface, spec);
+    road_furniture_marks(builder, road, &surface);
 }
 
 /// Width of a footway's guiding tactile strip (行进盲道): two pavers.
@@ -848,49 +848,50 @@ fn hazard_stripes(
 /// asphalt, so the patch is lighter than the road around it.  Cheap in
 /// triangles, and the single most effective cure for "this surface has never
 /// been driven on".
-fn road_furniture_marks(
-    builder: &mut MeshBuilder,
-    road: &Road,
-    surface: &Carriageway,
-    spec: &JunctionSpec,
-) {
-    if surface.length < 24.0 {
+pub(super) fn road_furniture_marks(builder: &mut MeshBuilder, road: &Road, surface: &Carriageway) {
+    if surface.length < 24.0 || road.bridge || road.layer != 0 || road.is_motorway() {
         return;
     }
     let mut rng = Rng::new(road.id ^ 0x9c0f_1e57);
-    let half = surface.half;
-    let cover_material = "kerb";
-    // One or two covers per road, in the running lanes rather than at the kerb.
-    let covers = 1 + usize::from(rng.chance(0.55));
-    for _ in 0..covers {
-        let station = rng.range(8.0, (surface.length - 8.0).max(9.0));
-        let offset = rng.range(-half * 0.72, half * 0.72);
-        let centre = surface.point(station, offset, super::level::COVER);
-        let sides = 10;
-        let ring: Vec<Vec3> = (0..sides)
+    let section = road.section;
+    let outer = section.half_carriageway().min(surface.half);
+    let inner = section.median_metres * 0.5 + section.inner_shoulder;
+    let width = outer - inner;
+    if width < 1.6 {
+        return;
+    }
+    // Covers follow a buried service run, away from medians, cycle lanes
+    // and kerbs. Keep the same alignment along a bend and follow the crown.
+    let side = if rng.chance(0.5) { 1.0 } else { -1.0 };
+    let offset = side * (outer - rng.range(0.65, (width - 0.55).min(1.6)));
+    let spacing = rng.range(32.0, 57.0);
+    let mut station = 8.0 + rng.unit() * spacing;
+    while station < surface.length - 8.0 {
+        let ring: Vec<Vec3> = (0..12)
             .map(|index| {
-                let angle = index as f32 / sides as f32 * std::f32::consts::TAU;
-                Vec3::new(
-                    centre.x + angle.cos() * 0.34,
-                    centre.y,
-                    centre.z + angle.sin() * 0.34,
+                let angle = index as f32 / 12.0 * std::f32::consts::TAU;
+                surface.point(
+                    station + angle.cos() * 0.34,
+                    offset + angle.sin() * 0.34,
+                    super::level::COVER,
                 )
             })
             .collect();
-        builder.fan(cover_material, &ring, None, Vec3::new(0.0, 1.0, 0.0));
+        builder.fan("utility.cover", &ring, None, Vec3::new(0.0, 1.0, 0.0));
+        station += spacing;
     }
-    // One utility cut, rectangular, set flush and a shade lighter.
-    if rng.chance(0.62) {
-        let station = rng.range(10.0, (surface.length - 10.0).max(11.0));
-        let offset = rng.range(-half * 0.6, half * 0.6);
+    // A separate trench on the opposite side, inside the motor lanes.
+    if width >= 2.5 && rng.chance((surface.length / 180.0).min(0.72)) {
+        let station = rng.range(10.0, surface.length - 10.0);
         let along = rng.range(0.9, 1.6);
         let across = rng.range(0.6, 1.1);
+        let offset = -side * rng.range(inner + across, outer - across);
         let a = surface.point(station - along, offset - across, super::level::ROAD + 0.003);
         let b = surface.point(station - along, offset + across, super::level::ROAD + 0.003);
         let c = surface.point(station + along, offset + across, super::level::ROAD + 0.003);
         let d = surface.point(station + along, offset - across, super::level::ROAD + 0.003);
         builder.quad_uv(
-            cover_material,
+            "asphalt.pavement",
             a,
             b,
             c,
@@ -899,7 +900,6 @@ fn road_furniture_marks(
             None,
         );
     }
-    let _ = spec;
 }
 
 pub(super) fn junction_geometry(

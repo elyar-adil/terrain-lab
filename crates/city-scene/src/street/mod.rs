@@ -826,6 +826,7 @@ fn declare(builder: &mut MeshBuilder) {
         "asphalt.pavement",
         "sidewalk",
         "kerb",
+        "utility.cover",
         "median.plant",
         "flowers/red",
         "flowers/pink",

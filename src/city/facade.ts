@@ -36,6 +36,7 @@ uniform float uInteriorLight;
 uniform float uInteriorMap;
 uniform float uFacadeFlat;
 varying vec3 vFacadeWorld;
+flat varying float vWallKey;
 
 vec4 fTex(int x, int row) { return texelFetch(uFacadeTable, ivec2(x, row), 0); }
 float fU16(vec2 hl) { return (floor(hl.x * 255.0 + 0.5) * 256.0 + floor(hl.y * 255.0 + 0.5)) / 1000.0; }
@@ -131,7 +132,7 @@ vec3 fRoom(vec2 p, vec3 rd, vec3 size, float seed, float office) {
   float daylight = uInteriorLight * mix(1.0, 0.35, clamp(hit.z / size.z, 0.0, 1.0));
   float lamp = step(office > 0.5 ? 0.3 : 0.8, fHash(vec3(seed, 29.0, 31.0)));
   vec3 light = vec3(daylight) + lamp * uInteriorLight * vec3(1.1, 0.95, 0.75)
-    * smoothstep(size.y * 1.6, 0.0, length(hit - vec3(size.x * 0.5, size.y, size.z * 0.5)));
+    * (1.0 - smoothstep(0.0, size.y * 1.6, length(hit - vec3(size.x * 0.5, size.y, size.z * 0.5))));
   vec3 radiance = c * light;
   // The lamp itself.
   if (t == ty && rd.y > 0.0) {
@@ -144,10 +145,14 @@ vec3 fRoom(vec2 p, vec3 rd, vec3 size, float seed, float office) {
 
 const VERTEX_PARS = /* glsl */ `
 varying vec3 vFacadeWorld;
+flat varying float vWallKey;
 `;
 
 const VERTEX_MAIN = /* glsl */ `
 #include <worldpos_vertex>
+// Object coordinates are city metres, independent of the camera and
+// terrain scale. The signed plane distance is constant across a flat wall.
+vWallKey = floor(dot(position.xz, normal.xz) * 2.0 + 0.5);
 vFacadeWorld = (modelMatrix * vec4(transformed, 1.0)).xyz;
 `;
 
@@ -228,7 +233,7 @@ vec2 fTilt = vec2(0.0);
   float fine = fNoise(wp * 2.7) - 0.5;
   float streak = max(0.0, fNoise(vec2(U * 9.0, V * H * 0.35)) - 0.45) / 0.55;
   // Patch repairs and fading leave the paint a few per cent off from bay to bay.
-  float patchN = fNoise(vec2(U * 0.23 + float(row), V * H * 0.11)) - 0.5;
+  float patchN = fNoise(vec2(U * 0.23 + vWallKey * 0.17, V * H * 0.11)) - 0.5;
   float paint = 0.86 * (1.0 + (0.06 + 0.08 * weather) * blotch + 0.03 * fine + 0.08 * patchN);
   paint *= 1.0 - (0.04 + 0.10 * weather) * streak * smoothstep(0.0, 0.9, ml / H + 0.2);
   vec3 skinC = tint * paint;
@@ -239,7 +244,7 @@ vec2 fTilt = vec2(0.0);
     float jointV = fLines(wp.x + 0.12 * mod(floor(wp.y / max(tileModule, 0.04)), 2.0), 0.24, 0.004, fw);
     float joint = max(jointH, jointV);
     vec2 cell = floor(vec2(wp.x / 0.24, wp.y / max(tileModule, 0.04)));
-    float tile = 1.0 + 0.05 * (fHash2(cell) - 0.5) * smoothstep(0.06, 0.02, max(fw, fh));
+    float tile = 1.0 + 0.05 * (fHash2(cell) - 0.5) * (1.0 - smoothstep(0.02, 0.06, max(fw, fh)));
     skinC = mix(tint * paint * tile, vec3(0.55, 0.54, 0.52) * paint, joint * 0.6);
     skinRough = 0.5;
   } else if (skin == 2) {
@@ -253,7 +258,7 @@ vec2 fTilt = vec2(0.0);
     float course = floor(wp.y / 0.0625);
     float bx = wp.x + 0.12 * mod(course, 2.0);
     float mortar = max(fLines(wp.y, 0.0625, 0.005, fh), fLines(bx, 0.24, 0.005, fw));
-    float brick = 1.0 + 0.16 * (fHash2(vec2(floor(bx / 0.24), course)) - 0.5) * smoothstep(0.05, 0.015, max(fw, fh));
+    float brick = 1.0 + 0.16 * (fHash2(vec2(floor(bx / 0.24), course)) - 0.5) * (1.0 - smoothstep(0.015, 0.05, max(fw, fh)));
     skinC = mix(tint * paint * brick, vec3(0.50, 0.48, 0.45), mortar * 0.7);
   } else if (skin == 4) {
     float joint = max(fLines(wp.y, 1.2, 0.006, fh), fLines(wp.x, 1.2, 0.006, fw));
@@ -430,6 +435,11 @@ vec2 fTilt = vec2(0.0);
     rough = mix(rough, rough - 0.12, clamp(rain * 0.6, 0.0, 1.0) * wall);
   }
 
+  // Derivatives must be evaluated before the per-window branch.
+  vec3 dpx = dFdx(vFacadeWorld);
+  vec3 dpy = dFdy(vFacadeWorld);
+  vec3 increasingU = dpx * dFdx(U) + dpy * dFdy(U);
+
   // --- glass ----------------------------------------------------------------
   if (glassCov > 0.001) {
     float spandrel = kind == 7 && ml < p1 ? 1.0 : 0.0;
@@ -437,7 +447,7 @@ vec2 fTilt = vec2(0.0);
     // Which window this is: the row, the span, the flat, the storey, and on a
     // curtain wall the tileModule.
     float cell = kind == 7 ? floor(U / max(p0, 0.6)) : 0.0;
-    float seed = fHash(vec3(float(row) * 1.37 + float(spanIndex) * 0.61, k * 3.1 + s * 17.3, cell * 0.73)) * 1000.0;
+    float seed = fHash(vec3(vWallKey * 0.317 + float(spanIndex) * 0.61, k * 3.1 + s * 17.3, cell * 0.73)) * 1000.0;
     float g2 = fHash(vec3(seed, 3.0, 4.0));
     float g3 = fHash(vec3(seed, 5.0, 6.0));
     float g4 = fHash(vec3(seed, 7.0, 8.0));
@@ -458,11 +468,11 @@ vec2 fTilt = vec2(0.0);
       curtain = 0.0;
     } else if (g2 < 0.68) {
       float f = 0.25 + 0.75 * g3;
-      curtain = 0.82 * (g4 < 0.5 ? smoothstep(f + du, f - du, gu) : smoothstep(1.0 - f - du, 1.0 - f + du, gu));
+      curtain = 0.82 * (g4 < 0.5 ? 1.0 - smoothstep(f - du, f + du, gu) : smoothstep(1.0 - f - du, 1.0 - f + du, gu));
       curtainC = vec3(0.62, 0.60, 0.55);
     } else if (g2 < 0.9) {
       float f = 0.3 + 0.7 * g3;
-      curtain = smoothstep(f * 0.5 + du, f * 0.5 - du, gu) + smoothstep(1.0 - f * 0.5 - du, 1.0 - f * 0.5 + du, gu);
+      curtain = 1.0 - smoothstep(f * 0.5 - du, f * 0.5 + du, gu) + smoothstep(1.0 - f * 0.5 - du, 1.0 - f * 0.5 + du, gu);
       curtainC = g4 < 0.3 ? vec3(0.42, 0.33, 0.22) : g4 < 0.55 ? vec3(0.22, 0.26, 0.33) : g4 < 0.8 ? vec3(0.55, 0.50, 0.40) : vec3(0.26, 0.16, 0.12);
     } else {
       float f = 0.2 + 0.8 * g3;
@@ -480,9 +490,7 @@ vec2 fTilt = vec2(0.0);
       vec3 nV = normalize(vNormal) * (gl_FrontFacing ? 1.0 : -1.0);
       vec3 nW = normalize((vec4(nV, 0.0) * viewMatrix).xyz);
       vec3 tW = normalize(cross(vec3(0.0, 1.0, 0.0), nW));
-      vec3 dpx = dFdx(vFacadeWorld);
-      vec3 dpy = dFdy(vFacadeWorld);
-      if (dot(tW, dpx) * dFdx(U) + dot(tW, dpy) * dFdy(U) < 0.0) tW = -tW;
+      if (dot(tW, increasingU) < 0.0) tW = -tW;
       vec3 rdW = normalize(vFacadeWorld - cameraPosition);
       vec3 rd = vec3(dot(rdW, tW), rdW.y, -dot(rdW, nW));
       // The room spans the opening and a little more, centred on it, in
@@ -540,6 +548,17 @@ material.specularColorBlended = mix(material.specularColorBlended, fF0, fGlass);
 const EMISSIVE_CHUNK = /* glsl */ `
 #include <emissivemap_fragment>
 totalEmissiveRadiance += fEmit;
+#ifndef USE_ENVMAP
+// A low-cost sky reflection for devices without a floating-point sky bake.
+// The full renderer already gets this contribution from the environment.
+vec3 toEye = normalize(vViewPosition);
+vec3 ray = inverseTransformDirection(reflect(-toEye, normal), viewMatrix);
+float grazing = pow(1.0 - clamp(dot(normal, toEye), 0.0, 1.0), 5.0);
+vec3 horizon = mix(vec3(0.12, 0.11, 0.095), vec3(0.78, 0.86, 0.95),
+                   smoothstep(-0.14, 0.16, ray.y));
+vec3 skyLight = mix(horizon, vec3(0.22, 0.43, 0.76), smoothstep(0.05, 0.86, ray.y));
+totalEmissiveRadiance += fGlass * mix(fF0, vec3(1.0), grazing) * skyLight;
+#endif
 `;
 
 /**

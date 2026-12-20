@@ -2055,3 +2055,30 @@ fn a_tile_draws_its_streets_as_the_whole_town_draws_them() {
             .join("\n")
     );
 }
+
+#[test]
+fn utility_covers_follow_motor_lanes_and_skip_bridge_decks() {
+    let mut network = city_network();
+    let road = network
+        .roads
+        .iter_mut()
+        .find(|r| !r.is_motorway() && r.layer == 0 && !r.bridge)
+        .unwrap();
+    let outer = road.section.half_carriageway();
+    let inner = road.section.median_metres * 0.5 + road.section.inner_shoulder;
+    let path = Path::flat(vec![Vec2::new(0.0, 0.0), Vec2::new(200.0, 0.0)]);
+    let surface = Carriageway::on_path(path, road.half_width());
+    for bridge in [false, true] {
+        road.bridge = bridge;
+        let mut builder = MeshBuilder::new();
+        declare(&mut builder);
+        super::surfaces::road_furniture_marks(&mut builder, road, &surface);
+        let scene = builder.build();
+        let covers = material_bounds(&scene, "utility.cover");
+        assert_eq!(covers.is_empty(), bridge);
+        for [_, z0, _, z1] in covers {
+            assert!(z0 * z1 > 0.0);
+            assert!(z0.abs().min(z1.abs()) > inner && z0.abs().max(z1.abs()) < outer);
+        }
+    }
+}

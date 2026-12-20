@@ -576,6 +576,7 @@ export function Terrain3D({ result, config, cameraMode, cityFocus, cityScene, on
     const snowWindAngle = THREE.MathUtils.degToRad(config.windDirection);
     const terrainShadowUniforms = {
       uMaterialTex: { value: materialTexture },
+      uDetailSeed: { value: config.seed >>> 0 },
       uFarmTex: { value: farmTexture },
       uWindDir: { value: new THREE.Vector2(Math.cos(snowWindAngle), Math.sin(snowWindAngle)) },
       uHeightTex: { value: heightTexture },
@@ -612,13 +613,27 @@ export function Terrain3D({ result, config, cameraMode, cityFocus, cityScene, on
         .replace("#include <common>", `#include <common>
 varying vec3 vDetailP;
 uniform float uMetres;
-float dHash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// Integer lattice hashing avoids losing the fractional hash at kilometre scales.
+uniform highp uint uDetailSeed;
+float dHash(vec2 p) {
+  uvec2 cell = uvec2(ivec2(p));
+  uint h = (cell.x * 0x8da6b343u + cell.y * 0xd8163841u) ^ uDetailSeed;
+  h ^= h >> 16u;
+  h *= 0x7feb352du;
+  h ^= h >> 15u;
+  h *= 0x846ca68bu;
+  return float((h ^ (h >> 16u)) >> 8u) / 16777216.0;
+}
 float dNoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   f = f * f * (3.0 - 2.0 * f);
   return mix(mix(dHash(i), dHash(i + vec2(1, 0)), f.x), mix(dHash(i + vec2(0, 1)), dHash(i + vec2(1, 1)), f.x), f.y);
 }
-float dFbm(vec2 p) { return 0.5 * dNoise(p) + 0.3 * dNoise(p * 2.13 + 7.1) + 0.2 * dNoise(p * 4.37 + 3.7); }
+float dFbm(vec2 p) {
+  mat2 turn = mat2(0.8, 0.6, -0.6, 0.8);
+  vec2 q = turn * p;
+  return 0.5 * dNoise(p) + 0.3 * dNoise(q * 2.13 + 7.1) + 0.2 * dNoise(turn * q * 4.37 + 3.7);
+}
 uniform sampler2D uFarmTex;
 ${FARM_GLSL}
 // ---- eroded relief -------------------------------------------------------
@@ -628,8 +643,7 @@ ${FARM_GLSL}
 // flat ground between steep flanks stays smooth and the flanks themselves break
 // into branching gullies, which is what water does and plain fbm does not.
 vec2 eHash(vec2 p) {
-  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
-  return fract(sin(p) * 43758.5453123) * 2.0 - 1.0;
+  return vec2(dHash(p), dHash(p + vec2(317, -173))) * 2.0 - 1.0;
 }
 vec3 eNoise(vec2 x) {
   vec2 i = floor(x), f = fract(x);
@@ -772,11 +786,14 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
     // lithology colour) and everything that is not natural: water, roads, fields.
     vec2 muv = ((vDetailP.xz + 1.6) / 3.2 * (uHeightN - 1.0) + 0.5) / uHeightN;
     vec4 ctrl = texture2D(uMaterialTex, muv);
+    // Evaluate derivatives before non-uniform cover branches at shorelines.
+    float altM = vDetailP.y * uMetres;
+    float altStep = fwidth(altM);
+    float pixelM = max(length(dFdx(pm)), length(dFdy(pm)));
     if (ctrl.a > 0.004) {
       vec3 nf = normalize(wn + vec3(-gErodeG.x, 0.0, -gErodeG.y));
       float sf = 1.0 - clamp(nf.y, 0.0, 1.0);
-      float foot = dm * 0.0016;
-      float altM = vDetailP.y * uMetres;
+      float foot = max(pixelM, dm * 0.0016);
       float bl = max(dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114)), 0.05);
       vec3 tint = mix(vec3(1.0), diffuseColor.rgb / bl, 0.7);
       // Detail fades with the pixel footprint so far ground averages, not shimmers.
@@ -787,7 +804,7 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
       // A band is only drawn while a pixel spans well under its thickness; on a
       // cliff altitude changes fast across a pixel, so judge it by that, not by
       // distance, or the bands alias into stripes.
-      float altStep = fwidth(altM);
+
       float bandA = 1.0 - smoothstep(38.0 * 0.06, 38.0 * 0.28, altStep);
       float bandB = 1.0 - smoothstep(7.5 * 0.06, 7.5 * 0.28, altStep);
       // Beds of uneven thickness, dipping a few degrees and gently folded: evenly
@@ -827,6 +844,14 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
       float depthNoise = mix(dFbm(pm / 520.0), dFbm(pm / 130.0), a4) * 0.8 + dFbm(pm / 17.0) * 0.25 * a2;
       float depth = ctrl.b * (0.55 + depthNoise) + 0.30 * (1.0 - hnm) - 0.30;
       float snowW = smoothstep(0.26, 0.40, depth) * (1.0 - smoothstep(0.20, 0.46, sf));
+      // Sheltered gullies retain moisture. Exposed, sparsely wooded slopes
+      // carry dry grass, with broad patches visible beyond the tuft scale.
+      float exposure = dot(nf.xz, normalize(vec2(0.4, 0.9)));
+      float dry = smoothstep(0.36, 0.76, warpS + 0.22 * exposure
+        + 0.32 * (hnm - 0.5) - 0.25 * ctrl.r + 0.16 * region * a3);
+      grass = mix(grass, vec3(0.176, 0.139, 0.064) * (0.9 + 0.2 * warpS), dry * 0.78);
+      forest *= mix(vec3(0.83, 0.95, 0.94), vec3(1.34, 1.10, 0.89), dry);
+      soil *= 0.82 + 0.36 * dry;
       vec3 c = soil;
       c = mix(c, grass, grassW * (1.0 - rockW));
       c = mix(c, forest, forestW * (1.0 - rockW));
@@ -840,7 +865,7 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
     // at one texel per 40 m are only patches of colour.
     float farm = smoothstep(0.07, 0.30, texture2D(uFarmTex, muv).r) * (1.0 - ctrl.a);
     if (farm > 0.004) {
-      float footF = max(length(fwidth(pm)), 0.02);
+      float footF = max(pixelM, 0.02);
       vec3 fc = farmColour(pm, footF);
       diffuseColor.rgb = mix(diffuseColor.rgb, fc * (0.94 + 0.12 * hn), farm);
     }
@@ -1350,42 +1375,23 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
     // rewrites UVs in metres so one facade tile covers its real-world size
     // and the baked window/floor pattern tiles at true architectural rhythm.
     const metreUVGenerator = {
-      generateTopUV(_geometry: THREE.ExtrudeGeometry, vertices: number[], indexA: number, indexB: number, indexC: number, indexD: number) {
-        const s = 1 / metresToScene;
-        return [
-          new THREE.Vector2(vertices[indexA * 3] * s, vertices[indexA * 3 + 2] * s),
-          new THREE.Vector2(vertices[indexB * 3] * s, vertices[indexB * 3 + 2] * s),
-          new THREE.Vector2(vertices[indexC * 3] * s, vertices[indexC * 3 + 2] * s),
-          new THREE.Vector2(vertices[indexD * 3] * s, vertices[indexD * 3 + 2] * s),
-        ];
+      generateTopUV() {
+        // Roof triangles are pinned to an opaque wall texel below.
+        return [new THREE.Vector2(), new THREE.Vector2(), new THREE.Vector2()];
       },
       generateSideWallUV(_geometry: THREE.ExtrudeGeometry, vertices: number[], indexA: number, indexB: number, indexC: number, indexD: number) {
-        const s = 1 / metresToScene;
-        const ax = vertices[indexA * 3], ay = vertices[indexA * 3 + 1], az = vertices[indexA * 3 + 2];
-        const bx = vertices[indexB * 3], by = vertices[indexB * 3 + 1], bz = vertices[indexB * 3 + 2];
-        const cx = vertices[indexC * 3], cy = vertices[indexC * 3 + 1], cz = vertices[indexC * 3 + 2];
-        const dx = vertices[indexD * 3], dy = vertices[indexD * 3 + 1], dz = vertices[indexD * 3 + 2];
-        if (Math.abs(ay - by) < 1e-9) {
-          return [
-            new THREE.Vector2(ax * s, az * s),
-            new THREE.Vector2(bx * s, bz * s),
-            new THREE.Vector2(cx * s, cz * s),
-            new THREE.Vector2(dx * s, dz * s),
-          ];
-        }
-        return [
-          new THREE.Vector2(ax * s, ay * s),
-          new THREE.Vector2(bx * s, by * s),
-          new THREE.Vector2(cx * s, cy * s),
-          new THREE.Vector2(dx * s, dy * s),
-        ];
+        const a = indexA * 3, b = indexB * 3;
+        const width = Math.hypot(vertices[b] - vertices[a], vertices[b + 1] - vertices[a + 1]) / metresToScene;
+        // Fit complete bays to each edge, including diagonal courtyard walls.
+        const span = Math.max(1, Math.round(width / 3)) * 3;
+        const uv = (i: number, u: number) => new THREE.Vector2(u, vertices[i * 3 + 2] / metresToScene);
+        return [uv(indexA, 0), uv(indexB, span), uv(indexC, span), uv(indexD, 0)];
       },
     };
     // Flat gravel-and-parapet roof tone, painted onto horizontal faces via
     // vertex colours so one facade material serves walls and caps alike.
-    // ---- 路口工坊立面移植:24 种立面 tile,一格覆盖 3m × 12.8m(四层),
-    // 四行窗型各不相同,打破"每层复印感";逐窗明暗 hash 模拟随机反光;
-    // 玻璃塔楼低粗糙+金属度靠天空 IBL 出镜面感。
+    // Eight bays and twelve floors share one atlas per style.
+    const bays = 8, rows = 12;
     const FACADE_SPECS: Array<{ base: number[]; window: number[]; cols: number; sill?: number; brick?: boolean; band?: boolean; glass?: boolean }> = [
       { base: [198, 188, 168], window: [96, 104, 112], cols: 2, sill: 0.34 },
       { base: [176, 179, 176], window: [88, 97, 106], cols: 2, sill: 0.32 },
@@ -1419,8 +1425,8 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
       const cached = facadeMaterialCache.get(key);
       if (cached) return cached;
       const spec = FACADE_SPECS[key];
-      const S = 128;
-      const data = new Uint8Array(S * S * 4);
+      const width = bays * 32, height = rows * 32;
+      const data = new Uint8Array(width * height * 4);
       let fstate = key * 131 + 17;
       const rand = () => {
         fstate = (fstate * 1664525 + 1013904223) >>> 0;
@@ -1431,21 +1437,22 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
         return s - Math.floor(s);
       };
       const rowStyle = (row: number) => cellHash(row * 7.3, key * 3.1);
-      for (let y = 0; y < S; y++) for (let x = 0; x < S; x++) {
-        const v = y / S;
-        const u = x / S;
-        const row = Math.min(3, Math.floor(v * 4));
-        const f = v * 4 - row;
-        const col = Math.floor(u * spec.cols);
-        const cf = u * spec.cols - col;
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        const v = (y + 0.5) / height;
+        const u = (x + 0.5) / width;
+        const row = Math.floor(v * rows);
+        const f = v * rows - row;
+        const col = Math.floor(u * bays * spec.cols);
+        const cf = u * bays * spec.cols - col;
         const style = rowStyle(row);
         const wTop = 0.8 + (style - 0.5) * 0.14;
         const wBot = spec.glass ? 0.1 : Math.max(0.26, 0.32 + (spec.sill ?? 0.3) * 0.4 - (style - 0.5) * 0.18);
         const mullion = spec.glass && cf > 0.92;
         let color: number[];
-        if (col < spec.cols && cf < (spec.glass ? 0.92 : 0.6) && f > wBot && f < wTop && !mullion) {
+        if (cf < (spec.glass ? 0.92 : 0.6) && f > wBot && f < wTop && !mullion) {
           const h = cellHash(col + key * 31, row * 17.3 + Math.floor(key * 5.7));
-          const sheen = Math.floor(f * 8) % 4 === 0 ? 12 : 0;
+          const blind = cellHash(col + 71, row + 43);
+          const sheen = blind > 0.66 && f > wTop - (blind - 0.66) ? 34 : 14 * (f - wBot);
           color = spec.window.map((c) => c * (0.5 + h * 0.85) + sheen + (rand() - 0.5) * 8);
         } else if (f > 0.9 || f < 0.08) {
           color = spec.base.map((c) => c * 0.55 + 8);
@@ -1455,16 +1462,15 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
           color = spec.base.map((c) => c + (rand() - 0.5) * 10);
           if (spec.brick && y % 7 < 2) color = color.map((c) => c + 16);
         }
-        const index = (y * S + x) * 4;
+        const index = (y * width + x) * 4;
         for (let c = 0; c < 3; c++) data[index + c] = THREE.MathUtils.clamp(color[c], 0, 255);
         data[index + 3] = 255;
       }
-      const texture = new THREE.DataTexture(data, S, S);
+      const texture = new THREE.DataTexture(data, width, height);
       texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
       texture.magFilter = THREE.LinearFilter; texture.minFilter = THREE.LinearMipmapLinearFilter;
       texture.generateMipmaps = true; texture.colorSpace = THREE.SRGBColorSpace; texture.needsUpdate = true;
-      // 一格 = 3m 宽 × 12.8m 高(四层):UV 按米,repeat 取倒数。
-      texture.repeat.set(1 / 3, 1 / 12.8);
+      texture.repeat.set(1 / (3 * bays), 1 / (3.2 * rows));
       const mat = spec.glass
         ? new THREE.MeshStandardMaterial({ map: texture, roughness: 0.34, metalness: 0.45, vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.85 })
         : new THREE.MeshStandardMaterial({ map: texture, roughness: 0.82, vertexColors: true, side: THREE.DoubleSide, envMapIntensity: 0.55 });
@@ -1626,13 +1632,19 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
     };
     for (const city of renderCities) {
       for (const building of city.buildings ?? []) {
-        if (buildingCount >= 8_000 || building.footprint.length < 3) break;
+        if (buildingCount >= 8_000) break;
+        if (building.footprint.length < 3) continue;
+        const anchor = building.footprint[0];
+        const sample = (salt: number) => {
+          const v = Math.sin(anchor.x_km * 1271 + anchor.y_km * 3117 + config.seed * 0.013 + salt) * 43758.5453;
+          return v - Math.floor(v);
+        };
         const facadeName = String((building as UrbanBuilding & { facade?: string }).facade ?? "").toLowerCase();
         const set = facadeName.includes("curtain") ? FACADE_SETS.curtain
           : facadeName.includes("brick") ? FACADE_SETS.residential
           : facadeName.includes("stone") ? FACADE_SETS.stone
           : FACADE_SETS.other;
-        const variant = set[(Number(building.id ?? 0) * 7 + 3) % set.length];
+        const variant = set[Math.floor(sample(1) * set.length)];
         const style = facadeBucket(variant);
         const footprint = building.footprint.map((point) => ({
           x: (point.x_km - cityHalfExtentKm) * kilometreToScene,
@@ -1660,8 +1672,6 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
           bevelEnabled: false,
           curveSegments: 1,
           steps: 1,
-          // three's runtime passes indexD to generateTopUV even though the
-          // bundled type omits it; the generator relies on that real call.
           UVGenerator: metreUVGenerator as unknown as THREE.ExtrudeGeometryOptions["UVGenerator"],
         });
         buildingGeometry.rotateX(-Math.PI / 2);
@@ -1675,8 +1685,14 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
         const buildingUvs = buildingGeometry.attributes.uv.array as Float32Array;
         // 路口工坊移植:逐栋墙面色调(0.82-1.18 三通道微差),同一 tile
         // 的楼群从此读作各自不同的楼。
-        const btint = 0.82 + (Number(building.id ?? 0) % 37) / 37 * 0.36;
-        const wallTint = [btint * (0.92 + (Number(building.parcelId ?? 1) % 13) / 13 * 0.16), btint * 0.99, btint * (0.86 + (Number(building.id ?? 0) % 7) / 7 * 0.28)];
+        const btint = 0.82 + sample(2) * 0.36;
+        const warmth = (sample(3) - 0.5) * 0.15;
+        const wallTint = [btint * (1 + warmth), btint, btint * (1 - warmth)];
+        const bayOffset = 3 * Math.floor(sample(4) * bays);
+        const floorOffset = 3.2 * Math.floor(sample(5) * rows);
+        const floors = building.floors ?? 0;
+        const floorScale = floors > 0 && building.height_metres > 0
+          ? 3.2 * floors / building.height_metres : 1;
         const triA = new THREE.Vector3();
         const triB = new THREE.Vector3();
         const triC = new THREE.Vector3();
@@ -1699,6 +1715,9 @@ void erodedRelief(vec2 p, float footprint, float amplitude) {
             }
           } else {
             for (let corner = 0; corner < 3; corner += 1) {
+              const uv = (vertexIndex + corner) * 2;
+              buildingUvs[uv] += bayOffset;
+              buildingUvs[uv + 1] = buildingUvs[uv + 1] * floorScale + floorOffset;
               buildingColours[(vertexIndex + corner) * 3] = wallTint[0];
               buildingColours[(vertexIndex + corner) * 3 + 1] = wallTint[1];
               buildingColours[(vertexIndex + corner) * 3 + 2] = wallTint[2];

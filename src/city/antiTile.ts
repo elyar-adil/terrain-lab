@@ -66,17 +66,22 @@ vec3 antiTone(vec2 uv) {
   float damp = smoothstep(0.58, 0.82, atNoise(uv * 0.11 + 31.0));
   float bleach = smoothstep(0.62, 0.9, atNoise(uv * 0.07 + 57.0));
   tone *= 1.0 - 0.20 * damp + 0.12 * bleach;
-  // Patched repairs: straight-edged rectangles of newer, blacker surface.
-  vec2 cell = floor(uv * 0.5);
-  vec2 f = fract(uv * 0.5);
-  float inside = step(0.15, f.x) * step(f.x, 0.85) * step(0.20, f.y) * step(f.y, 0.70);
-  float patched = step(0.90, atHash(cell)) * inside;
-  tone *= 1.0 - 0.26 * patched;
-  // ...and the old surface just outside a patch is a touch paler, with a
-  // hairline of sealant round the cut.
-  vec2 edge = min(f - vec2(0.15, 0.20), vec2(0.85, 0.70) - f) * vec2(8.0, 8.0);
-  float cut = (1.0 - smoothstep(0.0, 0.035, abs(min(edge.x, edge.y)))) * step(0.90, atHash(cell)) * step(0.0, min(edge.x, edge.y) + 0.035);
-  tone *= 1.0 - 0.30 * cut;
+  // Independent cut sizes, offsets and repair ages, kept inside each
+  // cell even after rotation. Filter the sealant at grazing angles.
+  vec2 cell = floor(m / 8.0);
+  vec2 local = mod(m, 8.0) - 4.0;
+  vec2 shift = vec2(atHash(cell + 17.3), atHash(cell + 31.1)) * 2.2 - 1.1;
+  float angle = atHash(cell + 7.2) * 3.14159;
+  vec2 axis = vec2(cos(angle), sin(angle));
+  vec2 q = mat2(axis, vec2(-axis.y, axis.x)) * (local - shift);
+  vec2 extent = vec2(0.75 + 1.55 * atHash(cell + 63.2), 0.4 + 0.95 * atHash(cell + 9.7));
+  vec2 edge = abs(q) - extent;
+  float sd = max(edge.x, edge.y) + 0.045 * (atNoise(m * 3.0) - 0.5);
+  float px = max(0.015, 0.5 * length(fwidth(m)));
+  float repair = step(0.86, atHash(cell)) * (1.0 - smoothstep(0.45, 1.5, px));
+  float fill = 1.0 - smoothstep(-px, px, sd);
+  float seal = (1.0 - smoothstep(0.0, 0.035 + px, abs(sd))) * min(1.0, 0.035 / px);
+  tone *= 1.0 - repair * (mix(0.08, 0.32, atHash(cell + 53.1)) * fill + 0.24 * seal);
   // Sealed cracks: a few long, thin, darker lines (two orientations).
   float crack = 1.0 - smoothstep(0.0, 0.035, abs(atNoise(uv * vec2(0.5, 0.045) + 4.0) - 0.5));
   tone *= 1.0 - 0.22 * crack * step(0.55, atNoise(uv * 0.08));
@@ -94,16 +99,7 @@ vec3 antiTone(vec2 uv) {
   float od = length((of - centre) * 9.0 * vec2(1.0, 1.6));
   float oil = (1.0 - smoothstep(0.15, 0.7 + atHash(oc) * 0.5, od)) * step(0.55, atHash(oc + 1.3));
   tone *= 1.0 - 0.32 * oil;
-  // Utility covers: a round iron lid, 0.7 m, one cell in ~18 (cells of 31 m).
-  vec2 mc = floor(m / 31.0);
-  vec2 mf = fract(m / 31.0);
-  vec2 lid = vec2(atHash(mc + 19.3), atHash(mc + 44.7)) * 0.8 + 0.1;
-  float ld = length((mf - lid) * 31.0);
-  float lidOn = step(0.94, atHash(mc + 5.5));
-  float ring = lidOn * (1.0 - smoothstep(0.34, 0.37, ld));
-  float rim = lidOn * (1.0 - smoothstep(0.36, 0.40, ld)) * smoothstep(0.30, 0.34, ld);
-  tone = mix(tone, 0.62 * (0.85 + 0.3 * atHash(floor(m * 14.0))), ring);
-  tone *= 1.0 - 0.45 * rim;
+  // Covers are placed by the street mesh, where lane and median widths are known.
   // A hint of warm/cool: aged binder is neutral to slightly warm, never blue.
   return vec3(tone * 1.01, tone, tone * 0.985);
 }`,

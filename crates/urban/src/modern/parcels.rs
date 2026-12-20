@@ -560,6 +560,12 @@ pub(super) fn build_parcels(
                     })
                 };
 
+                // A tower must fit the podium that was actually built after
+                // setbacks and spur clearance, not the original parcel box.
+                let stacked =
+                    chinese && matches!(use_type, ParcelUse::Commercial | ParcelUse::MixedUse);
+                let mut podium: Option<(Vec<V>, u16)> = None;
+                let mut shafts = Vec::<Vec<V>>::new();
                 let mut emit = |footprint: Vec<V>,
                                 floors: u16,
                                 use_type: ParcelUse,
@@ -583,23 +589,34 @@ pub(super) fn build_parcels(
                         (0.0, 0.25),
                         (0.0, -0.25),
                     ];
-                    let placed = [1.0_f32, 0.92, 0.84, 0.76, 0.68, 0.58, 0.5]
-                        .iter()
-                        .find_map(|s| {
-                            shifts.iter().find_map(|(sx, sz)| {
-                                let ring: Vec<V> = footprint
-                                    .iter()
-                                    .map(|p| {
-                                        ob.to_world(
-                                            fc.0 + (p.0 - fc.0) * s + sx * fw,
-                                            fc.1 + (p.1 - fc.1) * s + sz * fd,
-                                        )
-                                    })
-                                    .collect();
-                                (spur_clear(&ring) && ring.iter().all(|p| point_in(lot, *p)))
-                                    .then_some(ring)
+                    let placed = if stacked && podium_floors > 0 {
+                        let Some((base, _)) = &podium else {
+                            return;
+                        };
+                        let centre = centroid(base);
+                        let goal = ob.to_world(fc.0, fc.1);
+                        let projected: Vec<V> =
+                            footprint.iter().map(|p| ob.to_world(p.0, p.1)).collect();
+                        fit_tower(&projected, goal, base, centre, &shafts)
+                    } else {
+                        [1.0_f32, 0.92, 0.84, 0.76, 0.68, 0.58, 0.5]
+                            .iter()
+                            .find_map(|s| {
+                                shifts.iter().find_map(|(sx, sz)| {
+                                    let ring: Vec<V> = footprint
+                                        .iter()
+                                        .map(|p| {
+                                            ob.to_world(
+                                                fc.0 + (p.0 - fc.0) * s + sx * fw,
+                                                fc.1 + (p.1 - fc.1) * s + sz * fd,
+                                            )
+                                        })
+                                        .collect();
+                                    (spur_clear(&ring) && ring.iter().all(|p| point_in(lot, *p)))
+                                        .then_some(ring)
+                                })
                             })
-                        });
+                    };
                     let Some(ring) = placed else {
                         return;
                     };
@@ -629,7 +646,9 @@ pub(super) fn build_parcels(
                     }
                     let mut metrics =
                         procedural::facade_metrics(max_side, max_side * 0.8, floors, facade_kind);
-                    let podium_height = podium_floors as f32 * PODIUM_FLOOR_M;
+                    let podium_height =
+                        f32::from(podium.as_ref().map_or(podium_floors, |(_, levels)| *levels))
+                            * PODIUM_FLOOR_M;
                     // No needles: height stays proportionate to the footprint's
                     // short side (about 4.4 : 1 at the very most).
                     let short_side = signed_area(&ring) / max_side.max(1.0);
@@ -650,6 +669,16 @@ pub(super) fn build_parcels(
                             floors,
                             facade_kind,
                         );
+                    }
+                    if stacked {
+                        if let Some((_, levels)) = &podium {
+                            if floors <= *levels {
+                                return;
+                            }
+                            shafts.push(ring.clone());
+                        } else {
+                            podium = Some((ring.clone(), floors));
+                        }
                     }
                     let floor_height = metrics.storey_height_m;
                     buildings.push(ModernBuilding {
@@ -1123,7 +1152,9 @@ fn street_shops(
         let mut t = 5.0;
         let mut run = 0_i32;
         while t < len - 5.0 - 16.0 {
-            let h = |salt: i32| modern_hash(seed, sink.key * 31 + j as i32 * 7 + run, 8, salt);
+            // Keep adjacent edges and long runs in distinct hash streams.
+            let edge_key = sink.key.wrapping_mul(65537).wrapping_add(j as i32);
+            let h = |salt: i32| modern_hash(seed, edge_key, run, salt);
             let length = (24.0 + 24.0 * h(711)).min(len - 5.0 - t);
             if length < 16.0 {
                 break;
@@ -1138,7 +1169,9 @@ fn street_shops(
                 (p1.0 + n.0 * depth, p1.1 + n.1 * depth),
                 (p0.0 + n.0 * depth, p0.1 + n.1 * depth),
             ];
-            if ring.iter().all(|p| point_in(lot, *p)) {
+            // A neighbouring frontage may already own the corner. The
+            // original lot includes it, but this clipped shop strip does not.
+            if ring.iter().all(|p| point_in(&band, *p)) {
                 let metrics = procedural::facade_metrics(
                     length,
                     depth,
@@ -1637,8 +1670,8 @@ fn chinese_compound_rows(
     let depth = span(form.depth, h(755));
     let turn = (2.0 * h(757) - 1.0) * 6.0_f32.to_radians();
 
-    // One block type for the whole compound, repeated: slabs, or point towers
-    // set out in a staggered pattern so each sees past the one to its south.
+    // A development shares a structural system. Shorter end blocks and
+    // recessed rows reuse that system without filling every bay identically.
     let towers = h(759) < form.towers;
     let length = if towers {
         depth.max(20.0) + 4.0 * h(775)
@@ -1704,7 +1737,18 @@ fn chinese_compound_rows(
             count -= 1;
         }
         let total = count as f32 * len + (count as f32 - 1.0) * gap;
-        let start = lo + (width - total) * 0.5;
+        // Shift entire rows within their spare frontage, keeping both
+        // boundary clearances and the south-facing daylight envelope.
+        let row_key = key.wrapping_mul(131).wrapping_add(index as i32);
+        let row_hash = |salt| modern_hash(seed, row_key, 11, salt);
+        let spare = (width - total).max(0.0);
+        let lateral = (row_hash(789) - 0.5) * spare.min(0.55 * len);
+        let start = lo + spare * 0.5 + lateral;
+        let recess = if depth_here > 12.0 && row_hash(791) < 0.4 {
+            1.2
+        } else {
+            0.0
+        };
         for slot in 0..count {
             let cell = key
                 .wrapping_mul(977)
@@ -1731,7 +1775,40 @@ fn chinese_compound_rows(
                 // Blocks of one row differ by a storey or two, no more.
                 (*row_floors + (ch(783) * 3.0) as u16).clamp(form.floors.0, form.floors.1)
             };
-            let d = if towers { len.min(dep) } else { depth_here };
+            // Drop a whole entrance module on a slab or one room bay on
+            // a tower. Keep the outer building line, opening a shared court.
+            let end = count > 1 && (slot == 0 || slot + 1 == count);
+            let module = if towers { 3.0 } else { 10.8 };
+            let shorten = if end && len >= min_len + module && ch(793) < 0.54 {
+                module
+            } else if len >= min_len + 3.3 && ch(797) < 0.42 {
+                // A narrower plan omits one standard room bay.
+                3.3
+            } else {
+                0.0
+            };
+            let align = if !end {
+                0.0
+            } else if slot == 0 {
+                -0.5
+            } else {
+                0.5
+            };
+            let centre = (centre.0 + align * shorten, centre.1 + recess * 0.5);
+            let len = len - shorten;
+            let d = if towers {
+                len.min(depth_here)
+            } else {
+                depth_here
+            } - recess;
+            // Recess the north wall only, preserving the street elevation.
+            let inset = if d >= 13.5 && ch(799) < 0.35 {
+                1.5
+            } else {
+                0.0
+            };
+            let d = d - inset;
+            let centre = (centre.0, centre.1 - 0.5 * inset);
             let placed = [(turn, 1.0), (0.0, 1.0), (0.0, 0.85)]
                 .into_iter()
                 .find_map(|(t, k)| {
@@ -1821,6 +1898,38 @@ fn strip_span(ring: &[V], v0: f32, v1: f32) -> Option<(f32, f32)> {
     let (b0, b1) = section(v1)?;
     let (lo, hi) = (a0.max(b0), a1.min(b1));
     (hi > lo).then_some((lo, hi))
+}
+
+// Keep a roof ledge and separation between twin shafts. Both the podium
+// and the proposed shaft are rectangles in the same rotated lot frame.
+fn fit_tower(shaft: &[V], goal: V, base: &[V], centre: V, neighbours: &[Vec<V>]) -> Option<Vec<V>> {
+    let ledge = |p: V| {
+        base.iter()
+            .zip(base.iter().cycle().skip(1))
+            .all(|(a, b)| point_seg_dist(p, *a, *b) >= 1.0)
+    };
+    for scale in [1.0, 0.92, 0.84, 0.76, 0.68, 0.58, 0.5, 0.42] {
+        for t in [0.0, 0.25, 0.5, 0.75, 1.0] {
+            let ring: Vec<V> = shaft
+                .iter()
+                .map(|p| {
+                    (
+                        goal.0 + (centre.0 - goal.0) * t + (p.0 - goal.0) * scale,
+                        goal.1 + (centre.1 - goal.1) * t + (p.1 - goal.1) * scale,
+                    )
+                })
+                .collect();
+            if ring.iter().all(|p| point_in(base, *p) && ledge(*p))
+                && signed_area(&ring) * 1.16 < signed_area(base)
+                && neighbours
+                    .iter()
+                    .all(|other| convex_separation(&ring, other) >= 13.0)
+            {
+                return Some(ring);
+            }
+        }
+    }
+    None
 }
 
 /// Rectangle `w` by `d` centred on (`cx`, `cz`) and turned by `turn` radians.
@@ -2251,6 +2360,17 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_shifted_podium_supports_the_entire_shaft_and_keeps_towers_apart() {
+        let centre = (5.0, 7.0);
+        let base = rect_at(centre.0, centre.1, 32.0, 24.0, 0.35);
+        let goal = (16.0, 13.0);
+        let wanted = rect_at(goal.0, goal.1, 30.0, 25.0, 0.35);
+        let shaft = super::fit_tower(&wanted, goal, &base, centre, &[]).unwrap();
+        assert!(shaft.iter().all(|p| super::point_in(&base, *p)));
+        assert!(super::fit_tower(&wanted, goal, &base, centre, &[shaft]).is_none());
     }
 
     #[test]

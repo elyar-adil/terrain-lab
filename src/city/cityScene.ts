@@ -460,7 +460,7 @@ export function createMaterials(
   const standard = (
     key: string,
     options: THREE.MeshStandardMaterialParameters,
-    colour: number,
+    colour: THREE.ColorRepresentation,
   ) =>
     register(
       key,
@@ -484,6 +484,7 @@ export function createMaterials(
     asphaltMap ? 0xffffff : 0x64625e,
   ), "asphalt");
   // The shoulder / carriageway sweep wall: weathered, dustier than the road.
+  standard("utility.cover", { roughness: 0.66, metalness: 0.36 }, 0x484742);
   standard("asphalt.pavement", { roughness: 0.95 }, 0x6f6c66);
 
   const pavingMap = textureFor("ground/paving");
@@ -969,19 +970,12 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
   standard("furniture/sign.roundabout", { roughness: 0.45 }, 0x0f4c96);
   standard("furniture/sign.glyph", { roughness: 0.4 }, 0xf2f2ee);
   standard("signal.body", { roughness: 0.55, metalness: 0.35 }, 0x1a1e21);
-  /**
-   * A cycle lane. Deliberately *untextured* and a flat dark blue-grey: the
-   * asphalt bake tiles every 4 m, and on a 2.5 m lane that shows as two visible
-   * seams per lane, which is worse than no aggregate at all.
-   *
-   * Note for the art direction: a Chinese cycle lane is very often surfaced in
-   * red asphalt, and the red strip is one of the most recognisable things about a
-   * Chinese street. That is a one-line change here, not a scene-layer one.
-   */
-  // The 非机动车道: the same aged asphalt, a shade lighter and dustier.
-  // Laid over the carriageway as a surfacing, not cut into it: biased in
-  // front of the asphalt it lies on, like the kerb.
-  standard("asphalt.cycle", { roughness: 0.9, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -2 }, 0x6c6964);
+  // Bike lanes and shoulders share the carriageway's world UVs. Keep
+  // the aggregate continuous, with a dustier, less polished finish.
+  applyAntiTiling(standard("asphalt.cycle", {
+    map: asphaltMap ?? undefined,
+    roughness: 0.96, polygonOffset: true, polygonOffsetFactor: 0, polygonOffsetUnits: -2,
+  }, asphaltMap ? new THREE.Color(1.16, 1.14, 1.10) : 0x6c6964), "asphalt");
   // Street furniture. Values come from the scene layer that authors the
   // geometry, so the two cannot drift apart.
   standard("furniture/bin", { roughness: 0.6, metalness: 0.05 }, 0x9aa0a2);
