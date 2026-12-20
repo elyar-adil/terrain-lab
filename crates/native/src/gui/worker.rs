@@ -12,10 +12,17 @@ pub struct World {
     pub view: View,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum FrameMode {
+    Preview,
+    Driver,
+    Final,
+}
+
 pub enum Job {
     Open(PathBuf, Option<PathBuf>),
     Generate(usize, u32),
-    Frame(u64, View, bool),
+    Frame(u64, View, FrameMode),
 }
 
 pub enum Event {
@@ -80,7 +87,8 @@ impl Worker {
         let w = match job {
             Job::Open(path, cam) => load(path, cam)?,
             Job::Generate(profile, seed) => generate_city(profile, seed)?,
-            Job::Frame(id, mut view, quality) => {
+            Job::Frame(id, mut view, mode) => {
+                let quality = mode == FrameMode::Final;
                 view.validate()?;
                 let w = self.world.as_ref().ok_or("No city loaded")?;
                 let start = std::time::Instant::now();
@@ -96,7 +104,7 @@ impl Worker {
                 // exported JSON must reproduce the CLI output.
                 if self.cache.as_ref().is_none_or(|(p, r, _)| {
                     *r != view.radius
-                        || (quality && *p != target)
+                        || (mode != FrameMode::Preview && *p != target)
                         || (p[0] - target[0]).hypot(p[2] - target[2]) > view.radius * 0.24
                 }) {
                     self.cache = None;
@@ -107,6 +115,9 @@ impl Worker {
                     self.cache = Some((target, view.radius, scene));
                 }
                 let scene = &self.cache.as_ref().unwrap().2;
+                if mode == FrameMode::Driver {
+                    camera::space_driver(&mut view, &scene.geometry);
+                }
                 let img = raster::frame(&scene.geometry, &scene.elevations, &view, !quality);
                 return Ok(Event::Image(
                     id,

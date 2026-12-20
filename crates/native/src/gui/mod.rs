@@ -11,7 +11,7 @@ use std::{
     },
     time::{SystemTime, UNIX_EPOCH},
 };
-use worker::{Event, Job, World};
+use worker::{Event, FrameMode, Job, World};
 
 const GREEN: C = C::from_rgb(198, 241, 115);
 const BG: C = C::from_rgb(16, 19, 22);
@@ -53,7 +53,7 @@ struct Studio {
     last: Option<(View, image::RgbImage)>,
     id: u64,
     busy: bool,
-    pending: bool,
+    pending: Option<Job>,
     loading: bool,
     quality: bool,
     status: String,
@@ -117,7 +117,7 @@ impl Studio {
             last: None,
             id: 0,
             busy: false,
-            pending: false,
+            pending: None,
             loading: false,
             quality: false,
             status: "打开城市或生成一个新世界".into(),
@@ -138,12 +138,12 @@ impl Studio {
     }
     fn start(&mut self, job: Job) {
         self.loading = !matches!(job, Job::Frame(..));
-        self.quality = matches!(job, Job::Frame(_, _, true));
+        self.quality = matches!(job, Job::Frame(_, _, FrameMode::Final));
         self.dialog = false;
         self.status = match job {
             Job::Generate(..) => "正在生成地形和城市",
             Job::Open(..) => "正在载入城市",
-            Job::Frame(_, _, true) => "正在计算全局光照",
+            Job::Frame(_, _, FrameMode::Final) => "正在计算全局光照",
             _ => "正在更新取景",
         }
         .into();
@@ -158,16 +158,17 @@ impl Studio {
         self.error = true;
         self.busy = false;
         self.loading = false;
-        self.pending = false;
+        self.pending = None;
     }
-    fn request(&mut self, quality: bool) {
+    fn request(&mut self, mode: FrameMode) {
         self.id += 1;
         self.last = None;
+        let job = Job::Frame(self.id, self.view, mode);
         if self.busy {
-            self.pending = true;
+            self.pending = Some(job);
             return;
         }
-        self.start(Job::Frame(self.id, self.view, quality))
+        self.start(job)
     }
     fn poll(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.events.try_recv() {
@@ -181,7 +182,7 @@ impl Studio {
                     self.mode = 3;
                     self.world = Some(w);
                     self.texture = None;
-                    self.request(false);
+                    self.request(FrameMode::Preview);
                 }
                 Event::Image(id, v, hq, img, sec) => {
                     let frame = egui::ColorImage::from_rgb(
@@ -191,6 +192,7 @@ impl Studio {
                     self.texture =
                         Some(ctx.load_texture("frame", frame, egui::TextureOptions::LINEAR));
                     if id == self.id {
+                        self.view.eye = v.eye;
                         self.status = format!(
                             "{}    {} × {}    {:.2} s",
                             if hq { "全局光照" } else { "快速取景" },
@@ -200,9 +202,8 @@ impl Studio {
                         );
                         self.last = Some((v, img));
                     }
-                    if self.pending {
-                        self.pending = false;
-                        self.request(false)
+                    if let Some(job) = self.pending.take() {
+                        self.start(job)
                     }
                 }
             }
@@ -231,7 +232,11 @@ impl Studio {
         if let Some(world) = &self.world {
             if camera::locate(&world.city, &mut self.view, p, mode) {
                 self.mode = mode;
-                self.request(false);
+                self.request(if mode == 1 {
+                    FrameMode::Driver
+                } else {
+                    FrameMode::Preview
+                });
             } else {
                 self.status = "附近没有可定位道路".into()
             }
@@ -329,7 +334,7 @@ impl Studio {
                 if ui.link("重置").clicked() {
                     self.view = start;
                     self.mode = 3;
-                    self.request(false);
+                    self.request(FrameMode::Preview);
                 }
             });
         });
@@ -365,7 +370,7 @@ impl Studio {
             v.sun = [az.to_radians().sin() * c, s, az.to_radians().cos() * c];
         }
         if dirty {
-            self.request(false);
+            self.request(FrameMode::Preview);
         }
         ui.add_space(4.);
         ui.separator();
@@ -394,7 +399,7 @@ impl Studio {
             .fill(GREEN)
             .min_size(vec2(ui.available_width(), 40.));
         if ui.add_enabled(!self.busy, btn).clicked() {
-            self.request(true)
+            self.request(FrameMode::Final)
         }
     }
     fn viewport(&mut self, ui: &mut Ui) {
@@ -429,7 +434,7 @@ impl Studio {
             if zoom != 0. || delta != egui::Vec2::ZERO || m != [0.; 3] {
                 self.view.fov = (self.view.fov - zoom * 0.05).clamp(25., 95.);
                 camera::adjust(&mut self.view, delta, m);
-                self.request(false);
+                self.request(FrameMode::Preview);
                 ui.ctx().request_repaint();
             }
         } else if self.busy {

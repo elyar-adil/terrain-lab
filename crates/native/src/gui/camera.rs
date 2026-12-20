@@ -78,6 +78,48 @@ pub(super) fn locate(city: &ModernCity, v: &mut View, focus: [f32; 2], mode: usi
     true
 }
 
+/// Only run on a new vehicle snap. Move along the lane tangent within the
+/// approach margin, keeping the target fixed so a final render sees the exact
+/// same district and traffic. Manual moves and restored cameras stay literal.
+pub(super) fn space_driver(view: &mut View, geometry: &city_scene::mesh::SceneGeometry) {
+    let [x, _, z] = view.eye;
+    let dx = view.target[0] - x;
+    let dz = view.target[2] - z;
+    let len = dx.hypot(dz).max(0.001);
+    let (u, w) = (dx / len, dz / len);
+    let cars: Vec<_> = geometry
+        .instances
+        .iter()
+        .filter(|g| g.key.starts_with("car/body"))
+        .flat_map(|g| &g.instances)
+        .filter(|car| car.y.abs() < 1.5 && ((car.z - z) * u - (car.x - x) * w).abs() < 1.85)
+        .map(|car| (car.x - x) * u + (car.z - z) * w)
+        .collect();
+    // Prefer 12 m of headway, leaving at least 4 m behind the camera.
+    // In a queue use the best local gap instead of crossing into another lane.
+    let mut best = -1.;
+    for i in 0..=24 {
+        for offset in [-0.5 * i as f32, 0.5 * i as f32] {
+            let score = cars.iter().fold(12.0_f32, |score, s| {
+                let gap = *s - offset;
+                score.min(if gap >= 0. {
+                    gap
+                } else {
+                    -gap + 2. * (-gap - 4.).max(0.)
+                })
+            });
+            if score > best {
+                best = score;
+                view.eye[0] = x + u * offset;
+                view.eye[2] = z + w * offset;
+                if best >= 12. {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 pub(super) fn adjust(v: &mut View, drag: egui::Vec2, m: [f32; 3]) {
     let [x, y, z] = v.eye;
     let [a, b, c] = v.target;
@@ -113,6 +155,23 @@ mod tests {
             width: 960,
             height: 540,
         }
+    }
+    #[test]
+    fn driver_snap_respects_neighbouring_lanes_and_decks() {
+        use city_scene::mesh::{Instance, InstanceGroup, SceneGeometry};
+        let mut v = view();
+        let mut geo = SceneGeometry::default();
+        let car = |x, y, z| Instance::new(x, y, z, 0., 1., [1.; 3]);
+        geo.instances.push(InstanceGroup {
+            key: "car/body~2".into(),
+            instances: vec![car(3., 0., 3.5), car(1., 9., 0.)],
+        });
+        space_driver(&mut v, &geo);
+        assert_eq!(v.eye, view().eye);
+        geo.instances[0].instances.push(car(4., 0., 0.));
+        space_driver(&mut v, &geo);
+        assert_eq!(v.eye, [-8., 1.8, 0.]);
+        assert_eq!(v.target, view().target);
     }
     #[test]
     fn right_strafe_follows_raster_camera() {
