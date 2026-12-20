@@ -509,6 +509,13 @@ vec2 fTilt = vec2(0.0);
     inside *= transmit * glassTint;
     inside = mix(inside, vec3(0.55, 0.52, 0.47) * uInteriorLight * 0.45 * transmit, far);
 
+    // Drawn blinds stay legible beyond the distance at which fine
+    // interior mapping fades. Offices share a blind colour per floor.
+    float floorTone = fHash2(vec2(vWallKey,s));
+    vec3 fabric = mix(vec3(0.17,0.19,0.20),vec3(0.41,0.35,0.27),
+                      mix(g4,floorTone,office));
+    inside = mix(inside,fabric*transmit,far*curtain*0.74*(1.0-spandrel));
+    inside *= mix(0.56,1.34,g3);
     fEmit = inside * glassCov;
     fGlass = max(fGlass, glassCov);
     colour = mix(colour, vec3(0.0), glassCov);
@@ -524,6 +531,10 @@ vec2 fTilt = vec2(0.0);
     fTilt = (vec2(fHash(vec3(seed, pane, 41.0)), fHash(vec3(seed, pane, 43.0))) - 0.5) * 0.06;
   }
   fRough = rough;
+  // Recessed slab edges and dirt accumulated along the street plinth.
+  float lip = 1.0-smoothstep(0.0,0.26+fh,max(0.0,H-ml));
+  colour *= 1.0-0.24*lip*(1.0-smoothstep(0.12,0.55,fh));
+  colour *= mix(0.60,1.0,smoothstep(0.0,1.35,V*H));
   diffuseColor.rgb = diffuse * colour;
   diffuseColor.a = 1.0;
 }

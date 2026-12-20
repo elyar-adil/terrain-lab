@@ -101,14 +101,14 @@ vec3 antiTone(vec2 uv) {
   tone *= 1.0 - 0.32 * oil;
   // Covers are placed by the street mesh, where lane and median widths are known.
   // A hint of warm/cool: aged binder is neutral to slightly warm, never blue.
-  return vec3(tone * 1.01, tone, tone * 0.985);
+  return vec3(0.66, 0.71, 0.77) * tone;
 }`,
   grass: /* glsl */ `
 vec3 antiTone(vec2 uv) {
   float lo = atNoise(uv * 0.045 + 2.0);
   float mid = atNoise(uv * 0.22);
-  vec3 lush = vec3(0.90, 1.07, 0.86);
-  vec3 dry = vec3(1.22, 1.05, 0.66);
+  vec3 lush = vec3(0.63, 0.78, 0.80);
+  vec3 dry = vec3(1.08, 0.91, 0.69);
   vec3 c = mix(lush, dry, smoothstep(0.45, 0.80, lo));
   float bare = smoothstep(0.76, 0.90, atNoise(uv * 0.09 + 7.0));
   c = mix(c, vec3(1.40, 1.02, 0.72), bare * 0.55);

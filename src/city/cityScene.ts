@@ -526,16 +526,18 @@ export function createMaterials(
   standard("treepit.planter", { roughness: 0.35, metalness: 0.05 }, 0x4b4e50);
 
   const grassMap = textureFor("ground/grass");
-  for (const key of ["block.ground", "parcel.green", "median.plant"]) {
+  // Unallocated frontage between the parcel and the public footway.
+  applyAntiTiling(standard("block.ground", {
+    map: pavingMap ?? undefined, roughness: 0.94,
+    polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2,
+  }, pavingMap ? 0xbdbbb5 : 0x898780), "paving");
+  for (const key of ["parcel.green", "median.plant"]) {
     applyGrassFur(applyAntiTiling(standard(
       key,
       {
         map: grassMap ?? undefined,
         normalMap: normalFor("ground/grass", 1.2) ?? undefined,
         roughness: 0.95,
-        // The block plate lies under the lots by millimetres; push it away in
-        // depth so the lot always wins and the two never shimmer against each other.
-        ...(key === "block.ground" ? { polygonOffset: true, polygonOffsetFactor: 2, polygonOffsetUnits: 2 } : {}),
       },
       grassMap ? 0xffffff : 0x2e3a22,
     ), "grass") as THREE.MeshStandardMaterial);
@@ -699,6 +701,22 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
   standard("train.body", { roughness: 0.32, metalness: 0.3, side: THREE.DoubleSide, vertexColors: true }, 0xffffff);
   standard("train.glass", { roughness: 0.08, metalness: 0.1, side: THREE.DoubleSide, envMapIntensity: 1.3 }, 0x151f27);
   standard("train.stripe", { roughness: 0.4, side: THREE.DoubleSide }, 0x1f4f9a);
+
+  // One ribbon per connector. Fade both ends and feather each wheel path
+  // independently so the existing asphalt grain shows through the rubber.
+  register("road.wear", new THREE.ShaderMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide,
+    vertexShader: `varying vec2 vTrack;
+      void main(){vTrack=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.0);}`,
+    fragmentShader: `varying vec2 vTrack;
+      void main(){
+        float d=abs(abs(vTrack.x-0.5)-0.30);
+        float fade=smoothstep(0.0,0.18,min(vTrack.y,1.0-vTrack.y));
+        float wear=(1.0-smoothstep(0.0,0.19,d))*fade;
+        gl_FragColor=vec4(vec3(0.015),0.135*wear);
+        #include <colorspace_fragment>
+      }`,
+  }));
 
   // --- road paint -----------------------------------------------------------
   /**

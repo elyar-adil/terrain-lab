@@ -1129,28 +1129,28 @@ pub(super) fn junction_details(
     spec: &JunctionSpec,
     grid: bool,
 ) {
-    if grid {
+    if grid && grid_fits(junction) {
         yellow_grid_box(junction, builder, spec);
     }
     give_way_across_approach(network, junction, builder, spec);
+}
+
+pub(super) fn grid_fits(junction: &Junction) -> bool {
+    junction.kind == JunctionKind::Signalized
+        && junction.ports.len() >= 4
+        && junction.radius >= 22.0
 }
 
 /// The yellow box (黄色网格线) that marks the no-stopping area inside a large
 /// signalised box.
 ///
 /// It is drawn only where the box is genuinely big — four or more legs and a
-/// 20 m trim radius — because the grid is what tells a driver that the middle of
+/// 22 m trim radius — because the grid is what tells a driver that the middle of
 /// the box is not a lane, and on a small box the corners already say it.  The
 /// line count is capped for the same reason: a 5 m grid across a 60 m box is 200
 /// quads a junction, and past a handful of junctions that is a triangle budget
 /// spent on paint nobody sees from a car.
 fn yellow_grid_box(junction: &Junction, builder: &mut MeshBuilder, _spec: &JunctionSpec) {
-    if junction.kind != JunctionKind::Signalized
-        || junction.ports.len() < 4
-        || junction.radius < 22.0
-    {
-        return;
-    }
     let inset = crate::math::inset_ring(&junction.ring, 2.6);
     if inset.len() < 3 {
         return;

@@ -173,7 +173,7 @@ function finishLayer(
   const forest = installUniqueTrees(handles, scene);
   if (forest) group.add(forest.group);
 
-  const lawns = handles.statics.filter((m) => /^(parcel\.green|block\.ground)$/.test(m.name));
+  const lawns = handles.statics.filter((m) => m.name === "parcel.green");
   const shells = cityQuality.grassShells && lawns.length > 0 ? new GrassShells(lawns, materials.get("parcel.green") as THREE.MeshStandardMaterial) : null;
   const lod = new CityLod(handles);
   const inverse = new THREE.Matrix4();

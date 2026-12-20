@@ -1016,15 +1016,57 @@ pub fn junction_lane_guides(network: &Network, builder: &mut MeshBuilder) {
     // one produced a fan of crossing ticks. Only left turns cross the box, so only
     // they are guided.
     let mut drawn: std::collections::HashSet<(u32, i32, i32)> = std::collections::HashSet::new();
-    // Guides are painted only through a signalised box.
-    let signalised: std::collections::HashSet<u32> = network
-        .junctions
-        .iter()
-        .filter(|j| j.kind == urban::JunctionKind::Signalized)
-        .map(|j| j.node)
-        .collect();
+    let junctions: std::collections::HashMap<_, _> =
+        network.junctions.iter().map(|j| (j.node, j)).collect();
     for connector in &network.connectors {
-        if connector.movement != Movement::Left || !signalised.contains(&connector.node) {
+        let Some(&junction) = junctions.get(&connector.node) else {
+            continue;
+        };
+        // A single soft-edged pair of tyre paths per motor lane, under paint.
+        // Ignore shallow merges, bicycles and movements across traffic islands.
+        if matches!(connector.movement, Movement::Straight | Movement::Left)
+            && connector.width >= 2.6
+            && !connector.from_lane.ends_with("bike")
+            && connector.path.length() >= 12.0
+            && !junction.roundabout
+            && junction.ports.len() >= 3
+            && let Some((start, end)) = inside_ring(&connector.path, &junction.ring)
+        {
+            let steps = ((end - start) / 3.0).ceil().max(1.0) as usize;
+            let edge = |i: usize| {
+                let t = i as f32 / steps as f32;
+                let (p, d) = connector.path.sample(start + (end - start) * t);
+                let n = d.left_normal() * 1.28;
+                let a = Vec2::new(p.x, p.z) + n;
+                let b = Vec2::new(p.x, p.z) - n;
+                let inside = crate::math::point_in_ring(a, &junction.ring)
+                    && crate::math::point_in_ring(b, &junction.ring);
+                (
+                    Vec3::from_plan(a, 0.004),
+                    Vec3::from_plan(b, 0.004),
+                    t,
+                    inside,
+                )
+            };
+            let mut prev = edge(0);
+            for i in 1..=steps {
+                let next = edge(i);
+                if prev.3 && next.3 {
+                    builder.quad_uv(
+                        "road.wear",
+                        prev.0,
+                        prev.1,
+                        next.1,
+                        next.0,
+                        [(0., prev.2), (1., prev.2), (1., next.2), (0., next.2)],
+                        None,
+                    );
+                }
+                prev = next;
+            }
+        }
+        if connector.movement != Movement::Left || junction.kind != urban::JunctionKind::Signalized
+        {
             continue;
         }
         if connector.turn_degrees.abs() < 25.0 {
@@ -1055,11 +1097,8 @@ pub fn junction_lane_guides(network: &Network, builder: &mut MeshBuilder) {
         if path.length() < 8.0 {
             continue;
         }
-        let Some(junction) = network.junction(connector.node) else {
-            continue;
-        };
         // A hatched no-stopping box owns the middle of the junction.
-        if junction.ports.len() >= 4 && junction.radius >= 16.0 {
+        if super::surfaces::grid_fits(junction) && !node_has_waiting_box(network, junction.node) {
             continue;
         }
         let Some((from, to)) = inside_ring(&path, &junction.ring) else {

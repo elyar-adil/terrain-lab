@@ -823,6 +823,7 @@ fn declare(builder: &mut MeshBuilder) {
     for material in [
         "asphalt",
         "asphalt.cycle",
+        "road.wear",
         "asphalt.pavement",
         "sidewalk",
         "kerb",

@@ -738,12 +738,11 @@ export function buildCityMass(city: ModernCityPayload, frame: CityMassFrame): Ci
 
   // The ground of every block, so buildings stand on paving rather than on the
   // meadow the terrain texture shows.
-  // The detail's block plate is grass (`block.ground`), so what no parcel covers
-  // is a drier, trampled lawn, not a grey slab.
+  // Match the paved frontage under the detail parcels.
   for (const block of city.blocks) {
     builder.select(...tileOfPoint(city.frame, ringMean(block.boundary)));
-    builder.seed = GROUND_KIND.lawn + hash01(block.boundary.length, 9) * 0.999;
-    builder.flat(toRing(block.boundary), frame.heightAt, 0.15 * m, 0x6c7a4e);
+    builder.seed = GROUND_KIND.plaza + hash01(block.boundary.length, 9) * 0.999;
+    builder.flat(toRing(block.boundary), frame.heightAt, 0.15 * m, PAVING);
   }
 
   // Each parcel's ground over its block, by what it is used for: from a few

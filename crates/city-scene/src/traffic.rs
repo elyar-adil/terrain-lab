@@ -243,7 +243,17 @@ impl TrafficSim {
             // Reject a spawn that lands on top of an existing vehicle: the
             // follow logic would filter the pair as "self" and the overlap
             // would never resolve.
-            let pose = sim.pose_at(&route, 0, 0.0, 0.0);
+            // Keep the cached position consistent with the first frame of the
+            // simulation. Check clearance at the actual initial station.
+            let first = &route[0];
+            let stop = if first.stop_line > 0.0 {
+                first.stop_line.min(first.length)
+            } else {
+                first.length
+            };
+            let margin = 5.0_f32.min(stop * 0.4);
+            let station = rng.range(margin, stop - margin);
+            let pose = sim.pose_at(&route, 0, station, 0.0);
             let pose_plan = pose.plan();
             if sim
                 .agents
@@ -256,7 +266,7 @@ impl TrafficSim {
             sim.agents.push(Agent {
                 route,
                 piece: 0,
-                s: rng.range(0.0, 6.0),
+                s: station,
                 speed: 0.0,
                 max_speed: rng.range(MAX_SPEED_RANGE.0, MAX_SPEED_RANGE.1),
                 accel: rng.range(ACCEL_RANGE.0, ACCEL_RANGE.1),
@@ -1015,6 +1025,15 @@ mod tests {
         let mut sim = simulate(&network, signals, city.seed, 40).expect("no fleet");
         assert!(sim.agent_count() >= 8, "only {} agents", sim.agent_count());
         let start = initial_state(&sim);
+        assert!(sim.agents.iter().any(|agent| agent.s > 6.0));
+        for (i, pose) in start.agents.iter().enumerate() {
+            assert!(pose.plan().distance(sim.agents[i].pose.plan()) < 0.01);
+            assert!(
+                start.agents[..i]
+                    .iter()
+                    .all(|other| pose.plan().distance(other.plan()) >= 12.0)
+            );
+        }
         for _ in 0..240 {
             sim.step(1.0 / 30.0);
         }

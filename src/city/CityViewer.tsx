@@ -255,7 +255,7 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
       const forest = hidden.has("trees") ? null : installUniqueTrees(handles, scene);
       if (forest) world.add(forest.group);
       // Real blades on the lawns the camera is near.
-      const lawns = handles.statics.filter((m) => /^(parcel\.green|block\.ground)$/.test(m.name));
+      const lawns = handles.statics.filter((m) => m.name === "parcel.green");
       const grassBase = materials.get("parcel.green") as THREE.MeshStandardMaterial;
       const shells = new URLSearchParams(window.location.search).get("shells") !== "0" ? new GrassShells(lawns, grassBase) : null;
       if (hidden.has("ground")) mark("hiding the ground plane");
