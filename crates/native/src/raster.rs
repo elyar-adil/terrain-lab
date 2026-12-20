@@ -1,5 +1,11 @@
 //! Two-pass CPU rasterizer. City coordinates and both depth buffers are metres.
+mod bvh;
+mod lighting;
 use super::View;
+use lighting::Surface;
+fn mul(a: V, b: V) -> V {
+    V::new(a.x * b.x, a.y * b.y, a.z * b.z)
+}
 use city_scene::{
     math::Vec3 as V,
     mesh::{Instance, SceneGeometry},
@@ -88,17 +94,42 @@ impl Vertex {
     }
 }
 
+fn texel(texture: &city_scene::BakedTexture, uv: V) -> (V, u8) {
+    let x = ((uv.x / texture.tile_width_m).rem_euclid(1.) * texture.width as f32) as usize
+        % texture.width;
+    let y = ((uv.y / texture.tile_height_m).rem_euclid(1.) * texture.height as f32) as usize
+        % texture.height;
+    let i = 4 * (y * texture.width + x);
+    let c = &texture.rgba[i..i + 4];
+    (V::new(c[0] as f32, c[1] as f32, c[2] as f32), c[3])
+}
+
 struct Pass<'a> {
+    textures: &'a [city_scene::BakedTexture],
+    current: Option<&'a city_scene::BakedTexture>,
     cam: Camera,
     depth: Vec<f32>,
-    output: Option<(&'a mut RgbImage, &'a Shadow)>,
+    output: Option<&'a mut [Surface]>,
 }
 impl Pass<'_> {
-    fn draw(&mut self, g: &SceneGeometry) {
+    fn draw<'g>(&mut self, g: &'g SceneGeometry, mut rays: Option<&mut bvh::Scene<'g>>) {
         let identity = Instance::new(0., 0., 0., 0., 1., [1.; 3]);
         for m in &g.meshes {
             let mat = m.material.as_str();
-            if mat.ends_with("#leaf")
+            let leaf = mat.ends_with("#leaf");
+            let core = mat.ends_with("#mass");
+            let texture_name = if leaf || core {
+                format!("vegetation/leaf/{}", mat.split('/').nth(1).unwrap_or(""))
+            } else {
+                match mat {
+                    "asphalt" | "asphalt.cycle" | "asphalt.repair" => "ground/asphalt",
+                    "sidewalk" | "block.ground" | "parcel.paving" => "ground/paving",
+                    _ => mat,
+                }
+                .to_string()
+            };
+            self.current = self.textures.iter().find(|t| t.name == texture_name);
+            if (leaf && self.current.is_none())
                 || mat.starts_with("car/far")
                 || mat == "tuft"
                 || mat == "road.wear"
@@ -115,6 +146,12 @@ impl Pass<'_> {
             };
             let mut vertices = Vec::with_capacity(m.positions.len() / 3);
             for ins in instances {
+                // Far crowns and secondary rays use the opaque canopy core.
+                let close = self.cam.eye.distance(V::new(ins.x, ins.y, ins.z)) <= 190.;
+                let proxy_only = core && close && self.current.is_some() && self.cam.perspective;
+                if leaf && !close {
+                    continue;
+                }
                 let (s, c) = ins.rotation_y.sin_cos();
                 vertices.clear();
                 for (i, p) in m.positions.as_chunks::<3>().0.iter().enumerate() {
@@ -140,7 +177,12 @@ impl Pass<'_> {
                     } else {
                         V::new(ins.tint_r, ins.tint_g, ins.tint_b)
                     };
-                    self.clip(t, mat, tint);
+                    if let Some(scene) = rays.as_deref_mut() {
+                        scene.add(t, mat, tint);
+                    }
+                    if !proxy_only {
+                        self.clip(t, mat, tint);
+                    }
                 }
             }
         }
@@ -214,7 +256,7 @@ impl Pass<'_> {
                 if z >= self.depth[idx] {
                     continue;
                 }
-                if let Some((image, shadow)) = &mut self.output {
+                if let Some(image) = &mut self.output {
                     let uv = t[0].uv * i + t[1].uv * j + t[2].uv * k;
                     if mat == "marking.crosswalk" && uv.x.rem_euclid(1.2) > 0.58
                         || mat.starts_with("marking.dashed")
@@ -224,8 +266,35 @@ impl Pass<'_> {
                         continue;
                     }
                     let p = t[0].p * i + t[1].p * j + t[2].p * k;
-                    let color = shade(mat, p, normal, uv, tint, shadow, z);
-                    image.put_pixel(x, y, rgb(color));
+                    let (mut color, glass) = material(mat, p, normal, uv, tint);
+                    if let Some(texture) = self.current.filter(|_| !mat.ends_with("#mass")) {
+                        let (sample, alpha) = texel(texture, uv);
+                        if mat.ends_with("#leaf") {
+                            if alpha < 128 {
+                                continue;
+                            }
+                            color = mul(sample, tint) * 1.30;
+                        } else if mat.starts_with("asphalt") {
+                            color = sample * 0.58 + color * 0.39;
+                        } else {
+                            color = color.lerp(sample, 0.8);
+                        }
+                    }
+                    let roughness = match mat {
+                        "asphalt" | "asphalt.cycle" | "asphalt.repair" => 0.68,
+                        "roof" | "roof.tile" | "roof.terracotta" => 0.57,
+                        "water" => 0.18,
+                        m if m.starts_with("car/body") => 0.27,
+                        _ => 1.,
+                    };
+                    image[idx] = Surface {
+                        roughness,
+                        leaf: mat.ends_with("#leaf"),
+                        p,
+                        n: normal,
+                        color,
+                        glass,
+                    };
                 }
                 self.depth[idx] = z;
             }
@@ -241,10 +310,10 @@ fn hash(x: f32, z: f32) -> f32 {
     let b = (a ^ (a >> 16)).wrapping_mul(0x7feb352d);
     (b ^ (b >> 15)) as f32 / u32::MAX as f32
 }
-fn shade(mat: &str, p: V, n: V, uv: V, tint: V, shadow: &Shadow, z: f32) -> V {
+fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
     let noise = hash((p.x + p.y) * 19., p.z * 19.);
     let mut glass = false;
-    let mut base = match mat {
+    let base = match mat {
         "cnfacade" | "wall.render" if n.y.abs() < 0.4 => {
             let q = if mat == "cnfacade" {
                 uv
@@ -288,7 +357,10 @@ fn shade(mat: &str, p: V, n: V, uv: V, tint: V, shadow: &Shadow, z: f32) -> V {
         "marking.yellow" | "tactile.guide" | "tactile.warn" => V::new(224., 168., 60.),
         m if m.starts_with("marking.") => V::new(216., 213., 200.),
         "hinterland" => tint * 215. + V::new(16., 18., 14.) * (noise - 0.5),
-        "water" => V::new(69., 106., 115.),
+        "water" => {
+            glass = true;
+            V::new(44., 78., 85.)
+        }
         "sidewalk" | "parcel.paving" | "block.ground" => {
             V::new(154., 148., 137.) * (0.88 + hash(p.x * 2., p.z * 2.) * 0.18)
         }
@@ -310,18 +382,7 @@ fn shade(mat: &str, p: V, n: V, uv: V, tint: V, shadow: &Shadow, z: f32) -> V {
         }
         _ => V::new(150., 146., 139.),
     };
-    let direct = (-shadow.cam.forward).dot(n).max(0.);
-    let light = direct * shadow.visibility(p + n * 0.08);
-    if glass {
-        base = base + V::new(25., 34., 46.) * (p.y / 38.).clamp(0., 1.)
-    }
-    let ambient = 0.41 + 0.14 * n.y + if glass { 0.25 } else { 0. };
-    let c = V::new(
-        base.x * (ambient + 0.84 * light),
-        base.y * (ambient + 0.76 * light),
-        base.z * (ambient + 0.08 + 0.49 * light),
-    );
-    c.lerp(V::new(182., 198., 214.), 1. - (-z / 1550.).exp())
+    (base, glass)
 }
 pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
     let target = vec(v.target);
@@ -337,9 +398,11 @@ pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
     let mut pass = Pass {
         cam: sun,
         depth: vec![f32::INFINITY; (size * size) as usize],
+        current: None,
+        textures: &[],
         output: None,
     };
-    pass.draw(g);
+    pass.draw(g, None);
     let shadow = Shadow {
         cam: pass.cam,
         z: pass.depth,
@@ -369,16 +432,29 @@ pub fn render(g: &SceneGeometry, v: &View) -> RgbImage {
         let glare = dir.dot(-shadow.cam.forward).max(0.).powi(18);
         rgb(sky + V::new(80., 68., 51.) * glare)
     });
+    let mut textures = city_scene::leaf_cards::leaf_card_textures(128);
+    textures.extend(city_scene::leaf_cards::plant_card_textures(128));
+    textures.extend([
+        city_scene::textures::asphalt_texture(256),
+        city_scene::textures::paving_texture(256),
+    ]);
+    textures.extend(city_scene::textures::ground_floor_textures(256));
+    let mut surfaces = vec![Surface::default(); (w * h) as usize];
+    let mut scene = bvh::Scene::default();
     let mut pass = Pass {
         cam,
         depth: vec![f32::INFINITY; (w * h) as usize],
-        output: Some((&mut img, &shadow)),
+        current: None,
+        textures: &textures,
+        output: Some(&mut surfaces),
     };
-    pass.draw(g);
-    // Opposing depth samples cancel a continuous slope. A nearby depth
-    // discontinuity on just one side darkens the foot of a wall or kerb.
+    pass.draw(g, Some(&mut scene));
     let depth = pass.depth;
     let scale = pass.cam.scale;
+    scene.build();
+    lighting::resolve(&scene, &surfaces, &depth, &shadow, &mut img, v);
+    drop(surfaces);
+    // Opposing depth samples cancel a continuous slope while retaining contacts.
     for y in 12..h - 12 {
         for x in 12..w - 12 {
             let i = (y * w + x) as usize;
@@ -429,6 +505,8 @@ mod tests {
         Pass {
             cam: Camera::new(V::default(), V::new(0., 0., -1.), 32, 32, 16., true),
             depth: vec![f32::INFINITY; 1024],
+            current: None,
+            textures: &[],
             output: None,
         }
     }
@@ -462,6 +540,8 @@ mod tests {
     #[test]
     fn reject_degenerate_view() {
         let v = View {
+            bounces: 2,
+            samples: 1,
             eye: [0., 1., 0.],
             target: [0.; 3],
             sun: [0.1, 0.5, 1.],

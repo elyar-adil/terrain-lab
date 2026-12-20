@@ -13,6 +13,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct View {
+    #[serde(default = "default_bounces")]
+    bounces: u8,
+    #[serde(default = "default_samples")]
+    samples: u8,
     eye: [f32; 3],
     target: [f32; 3],
     sun: [f32; 3],
@@ -21,12 +25,20 @@ struct View {
     fov: f32,
     radius: f32,
 }
+fn default_bounces() -> u8 {
+    2
+}
+fn default_samples() -> u8 {
+    1
+}
 impl View {
     fn validate(&self) -> Result<()> {
         use raster::vec;
         let d = vec(self.target) - vec(self.eye);
         let s = vec(self.sun);
-        if !(64..=4096).contains(&self.width)
+        if self.bounces > 4
+            || !(1..=32).contains(&self.samples)
+            || !(64..=4096).contains(&self.width)
             || !(64..=4096).contains(&self.height)
             || !(15.0..=110.0).contains(&self.fov)
             || !(60.0..=600.0).contains(&self.radius)
@@ -40,7 +52,9 @@ impl View {
                 .chain(&self.sun)
                 .any(|x| x.abs() > 1e6)
         {
-            return Err("invalid camera, sun or render bounds".into());
+            return Err(
+                "invalid camera, sun, samples (1..32), bounces (0..4) or render bounds".into(),
+            );
         }
         Ok(())
     }
@@ -61,6 +75,8 @@ fn generate(config: &str, dir: &Path, index: usize) -> Result<Value> {
         .map(|b| city.frame.to_local(b.footprint[0]))
         .unwrap_or_default();
     let view = View {
+        bounces: default_bounces(),
+        samples: default_samples(),
         eye: [x - 114., 105., z + 145.],
         target: [x, 18., z],
         sun: [-0.65, 0.72, 0.38],
@@ -116,7 +132,9 @@ fn run() -> Result<Value> {
                 &mut geo,
             )?;
             raster::render(&geo, &view).save_with_format(&args[3], image::ImageFormat::Png)?;
-            Ok(json!({"ok":true,"image":args[3],"stats":stats}))
+            Ok(
+                json!({"ok":true,"image":args[3],"stats":stats,"bounces":view.bounces,"samples":view.samples}),
+            )
         }
         _ => Err(USAGE.into()),
     }
