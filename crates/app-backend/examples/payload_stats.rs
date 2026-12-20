@@ -22,6 +22,7 @@ fn main() {
         haze: 2.5,
         cloud_coverage: 35.0,
         cloud_speed: 24.0,
+        city_profile: Default::default(),
     };
     let started = std::time::Instant::now();
     let result = app_backend::build_generation_result(config, &|_, _| {}).unwrap();

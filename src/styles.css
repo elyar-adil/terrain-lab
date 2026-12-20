@@ -48,3 +48,9 @@ button { border:1px solid var(--line); background:#151b19; padding:9px 13px; cur
   .empty-state{padding:24px}
 }
 @media(hover:none){button:hover:not(:disabled){border-color:var(--line);color:inherit}.primary:hover:not(:disabled){filter:none}}
+
+.city-profile .section-title em { color: var(--muted); letter-spacing: .05em; }
+.city-choices { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 3px; }
+.city-choices button { padding: 9px 0; font-size: 12px; white-space: nowrap; }
+.city-choices button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); background: #263022; }
+.city-profile small { display: block; margin-top: 9px; color: #a6b4ad; font-size: 11px; line-height: 1.65; }

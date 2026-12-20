@@ -2,7 +2,7 @@ use city_scene::{CityScene, SceneBudget, build_city_scene};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::{cmp::Ordering, collections::BinaryHeap};
-use terrain_core::{SimulationConfig, TerrainData};
+use terrain_core::{CityProfile, SimulationConfig, TerrainData};
 use thiserror::Error;
 use urban::{
     CityOptions, ModernChinaSpec, ModernCity, ModernRoadClass, Point as UrbanPoint,
@@ -272,7 +272,7 @@ pub fn generate_infrastructure_with(
             };
         });
 
-    let settlements = select_settlements(terrain, grid, &suitability);
+    let settlements = select_settlements(terrain, grid, &suitability, config.city_profile);
     let roads = route_network(terrain, grid, &travel_cost, &settlements);
     let urban_land = realize_urban_land(grid, &suitability, &settlements, &roads);
     let cultivated_land =
@@ -280,6 +280,13 @@ pub fn generate_infrastructure_with(
     let crossings = find_crossings(terrain, grid, &roads);
     let (railways, airport) =
         plan_transport(terrain, config, grid, &settlements, &roads, &urban_land);
+    let density = |score: f32| match config.city_profile {
+        CityProfile::Auto => (0.58 + score * 0.32).clamp(0.35, 0.92),
+        CityProfile::Beijing => 0.8,
+        CityProfile::Shanghai => 0.98,
+        CityProfile::Chongqing => 0.91,
+        CityProfile::Kuitun => 0.43,
+    };
     let legacy_city = |settlement: &SettlementSite| {
         let radius_km = settlement_radius_km(settlement.class);
         let centre = settlement_centre_km(grid, settlement);
@@ -292,7 +299,7 @@ pub fn generate_infrastructure_with(
                 rotation_radians: (config.seed ^ settlement.id.wrapping_mul(7919)) as f32
                     * 0.000_013,
                 seed: config.seed ^ settlement.id.wrapping_mul(0x9e37_79b9),
-                density: (0.58 + settlement.score * 0.32).clamp(0.35, 0.92),
+                density: density(settlement.score),
                 block_size_metres: 120.0,
                 organic: 0.68,
                 river_width_metres: 64.0,
@@ -306,12 +313,13 @@ pub fn generate_infrastructure_with(
     let modern_cities: Vec<ModernCity> = match planner {
         CityPlanner::Legacy => settlements.iter().map(legacy_city).collect(),
         CityPlanner::Fabric => {
-            let fabric = fabric::WorldFabric::new(
+            let fabric = fabric::WorldFabric::with_profile(
                 terrain,
                 grid,
                 &settlements,
                 &roads,
                 u64::from(config.seed),
+                config.city_profile,
             )
             .map_err(|e| InfrastructureError::Fabric(e.to_string()))?;
             let country = country_sampler(terrain, grid);
@@ -329,7 +337,7 @@ pub fn generate_infrastructure_with(
                                 radius_km,
                                 rotation_radians: 0.0,
                                 seed: config.seed ^ settlement.id.wrapping_mul(0x9e37_79b9),
-                                density: (0.58 + settlement.score * 0.32).clamp(0.35, 0.92),
+                                density: density(settlement.score),
                                 block_size_metres: 120.0,
                                 organic: 0.68,
                                 river_width_metres: if town.river_width_m > 0.0 {
@@ -1010,20 +1018,42 @@ fn select_settlements(
     terrain: &TerrainData,
     grid: WorldGrid,
     suitability: &[f32],
+    profile: CityProfile,
 ) -> Vec<SettlementSite> {
     let step = (grid.size / 128).max(2);
-    let margin = ((3.0 * 1000.0 / grid.cell_metres()).ceil() as usize).max(2);
+    let margin = ((3.0 * 1000.0 / grid.cell_metres()).ceil() as usize)
+        .max(2)
+        .min(grid.size / 3);
     let mut candidates = Vec::new();
+    // A maximum one cell off the coarse sampling grid used to disappear.
+    // In explicit profiles inspect each tile's best dry cell, then use
+    // the same separation and suitability constraints as automatic towns.
     for y in (margin..grid.size - margin).step_by(step) {
         for x in (margin..grid.size - margin).step_by(step) {
+            let (x, y) = if profile == CityProfile::Auto {
+                (x, y)
+            } else {
+                let mut best = (x, y);
+                let mut peak = -1.0;
+                for yy in y..(y + step).min(grid.size - margin) {
+                    for xx in x..(x + step).min(grid.size - margin) {
+                        let i = yy * grid.size + xx;
+                        if terrain.water[i] <= 0.25 && suitability[i] > peak {
+                            best = (xx, yy);
+                            peak = suitability[i];
+                        }
+                    }
+                }
+                best
+            };
             let index = y * grid.size + x;
             let score = suitability[index];
             if score < 0.32 || terrain.water[index] > 0.25 {
                 continue;
             }
             let radius = step * 2;
-            let local_maximum =
-                (y.saturating_sub(radius)..=(y + radius).min(grid.size - 1)).all(|yy| {
+            let local_maximum = profile != CityProfile::Auto
+                || (y.saturating_sub(radius)..=(y + radius).min(grid.size - 1)).all(|yy| {
                     (x.saturating_sub(radius)..=(x + radius).min(grid.size - 1))
                         .all(|xx| suitability[yy * grid.size + xx] <= score)
                 });
@@ -1033,6 +1063,33 @@ fn select_settlements(
         }
     }
     candidates.sort_unstable_by(|a, b| b.0.total_cmp(&a.0));
+    // A river city needs a buildable bank. Prefer a broad channel within
+    // walking distance of the centre without altering the drainage model.
+    if matches!(profile, CityProfile::Shanghai | CityProfile::Chongqing) {
+        let search = (1100.0 / grid.cell_metres()).ceil() as usize;
+        let max_flow = terrain.flow.iter().copied().fold(1.0_f32, f32::max);
+        let mut winner = 0;
+        let mut best = 0.0;
+        for (i, (score, point)) in candidates.iter().take(512).enumerate() {
+            let mut flow = 0.0_f32;
+            for y in point.y.saturating_sub(search)..=(point.y + search).min(grid.size - 1) {
+                for x in point.x.saturating_sub(search)..=(point.x + search).min(grid.size - 1) {
+                    let j = y * grid.size + x;
+                    if terrain.height[j] > 58.0 && terrain.lake[j] < 0.35 {
+                        flow = flow.max(terrain.flow[j]);
+                    }
+                }
+            }
+            let rank = *score + 0.60 * (flow / max_flow).sqrt();
+            if rank > best {
+                best = rank;
+                winner = i;
+            }
+        }
+        if winner > 0 {
+            candidates[..=winner].rotate_right(1);
+        }
+    }
     let mut selected: Vec<(f32, GridPoint)> = Vec::new();
     for candidate in candidates {
         if selected
@@ -1396,6 +1453,7 @@ mod tests {
             haze: 2.5,
             cloud_coverage: 35.0,
             cloud_speed: 24.0,
+            city_profile: Default::default(),
         }
     }
 

@@ -387,6 +387,14 @@ pub(super) fn build_parcels(
         } else {
             Zone::Lots
         };
+        // Low-density towns have generous housing courts. Avoid turning an
+        // entire wide block into hundreds of narrowly spaced urban-village
+        // towers just because its land-use draw fell in the village band.
+        let zone = if zone == Zone::Village && frame.external.is_some() && density < 0.55 {
+            Zone::Compound
+        } else {
+            zone
+        };
         // A few very large faces stay one lot: a walled compound or campus.
         let superblock = !chinese
             && face_area > 13_000.0

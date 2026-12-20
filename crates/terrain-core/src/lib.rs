@@ -34,9 +34,23 @@ pub enum Landform {
     Archipelago,
 }
 
+/// Controls settlement morphology independently of the terrain preset.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CityProfile {
+    #[default]
+    Auto,
+    Beijing,
+    Shanghai,
+    Chongqing,
+    Kuitun,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SimulationConfig {
+    #[serde(default)]
+    pub city_profile: CityProfile,
     pub seed: u32,
     pub preset: TerrainPreset,
     #[serde(default)]
@@ -1640,6 +1654,7 @@ mod tests {
             haze: 2.5,
             cloud_coverage: 35.0,
             cloud_speed: 24.0,
+            city_profile: Default::default(),
         }
     }
 
@@ -2028,6 +2043,7 @@ mod tests {
             haze: 2.5,
             cloud_coverage: 35.0,
             cloud_speed: 24.0,
+            city_profile: Default::default(),
         };
         let terrain = generate(&config, |_, _| {}).unwrap();
         let mesh = 64;

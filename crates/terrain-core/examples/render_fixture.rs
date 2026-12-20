@@ -117,6 +117,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         haze: 2.5,
         cloud_coverage: 48.0,
         cloud_speed: 24.0,
+        city_profile: Default::default(),
     };
     let terrain = generate(&config, |_, _| {})?;
     let mesh_size = env::var("FIXTURE_GRID")

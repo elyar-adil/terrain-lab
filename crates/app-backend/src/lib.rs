@@ -1682,6 +1682,7 @@ mod tests {
             haze: 2.5,
             cloud_coverage: 35.0,
             cloud_speed: 24.0,
+            city_profile: Default::default(),
         };
         let terrain = generate(&config, |_, _| {}).unwrap();
         let infrastructure = generate_infrastructure(&terrain, &config).unwrap();

@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use terrain_core::TerrainData;
+use terrain_core::{CityProfile, TerrainData};
 use world_core::{GridPoint, WorldGrid};
 use worldgen_contracts::{
     EdgeSource, HeightField, NodeId, PinnedRoad, PinnedSet, Polyline, RoadClass, RoadNetwork,
@@ -76,6 +76,8 @@ struct Site {
 /// out along the roads that feed it and thins into scattered houses and then fields.
 pub struct SettlementUrban {
     sites: Vec<Site>,
+    profile: CityProfile,
+    slope_grid: Option<Arc<GridHeight>>,
 }
 
 impl SettlementUrban {
@@ -143,7 +145,52 @@ impl SettlementUrban {
                 }
             })
             .collect();
-        Self { sites }
+        Self {
+            sites,
+            profile: CityProfile::Auto,
+            slope_grid: None,
+        }
+    }
+
+    fn configure(&mut self, profile: CityProfile, height: Arc<GridHeight>, rivers: &Rivers) {
+        self.profile = profile;
+        if profile == CityProfile::Chongqing {
+            self.slope_grid = Some(height);
+        }
+        for site in &mut self.sites {
+            if site.weight < 0.75 {
+                continue;
+            }
+            let r = site.radius_m;
+            match profile {
+                CityProfile::Auto => {}
+                CityProfile::Beijing => {
+                    site.core = site.centre + v2(0.35 * r, 0.0);
+                    site.sub_core = site.centre + v2(-0.28 * r, -0.22 * r);
+                }
+                CityProfile::Kuitun => {
+                    site.core = site.centre;
+                    site.sub_core = site.centre + v2(0.33 * r, 0.0);
+                }
+                CityProfile::Shanghai | CityProfile::Chongqing => {
+                    // Locate two centres on opposite banks of the largest
+                    // nearby river. Preserve the seeded cores on dry sites.
+                    let channel = rivers
+                        .through(site.centre, r * 0.7)
+                        .into_iter()
+                        .filter(|(line, w)| *w >= 12.0 && line.length() >= 0.25 * r)
+                        .max_by(|a, b| a.1.total_cmp(&b.1));
+                    if let Some((line, width)) = channel
+                        && let Some((_, d)) = line.closest(site.centre)
+                        && let Some((bank, tangent)) = line.at(d)
+                    {
+                        let offset = tangent.perp() * (width * 0.5 + 0.12 * r);
+                        site.core = bank + offset;
+                        site.sub_core = bank - offset + tangent * (0.15 * r);
+                    }
+                }
+            }
+        }
     }
 
     /// How built-up the ground is at distance `r` from the centre where the town's outline
@@ -182,6 +229,16 @@ impl SettlementUrban {
 }
 
 impl UrbanField for SettlementUrban {
+    fn local_spacing_scale(&self) -> f64 {
+        match self.profile {
+            CityProfile::Auto => 1.0,
+            CityProfile::Beijing => 1.16,
+            CityProfile::Shanghai => 0.79,
+            CityProfile::Chongqing => 0.94,
+            CityProfile::Kuitun => 1.24,
+        }
+    }
+
     fn urbanness(&self, p: V2) -> f64 {
         let mut best = 0.0_f64;
         for site in &self.sites {
@@ -189,8 +246,31 @@ impl UrbanField for SettlementUrban {
             if r > site.radius_m * 2.0 {
                 continue;
             }
-            let reach = Self::reach(site, p);
+            let reach = match self.profile {
+                CityProfile::Beijing | CityProfile::Kuitun => {
+                    let d = p - site.centre;
+                    let aspect = if self.profile == CityProfile::Beijing {
+                        1.0
+                    } else {
+                        1.28
+                    };
+                    let edge = (d.x.abs() / aspect).max(d.y.abs());
+                    let square = site.radius_m * 0.74 * r / edge.max(1.0);
+                    Self::reach(site, p) * 0.45 + square.max(site.radius_m * 0.65) * 0.55
+                }
+                CityProfile::Shanghai => Self::reach(site, p) * 1.12,
+                _ => Self::reach(site, p),
+            };
             best = best.max(site.strength * Self::profile(reach, r));
+        }
+        if best > 0.0
+            && let Some(h) = &self.slope_grid
+        {
+            // Thin out steep valley sides while retaining ridge-top streets.
+            let d = h.cell_m.max(40.0);
+            let rise = |v| h.height_m(p + v) - h.height_m(p - v);
+            let grade = rise(v2(d, 0.0)).hypot(rise(v2(0.0, d))) / (2.0 * d);
+            best *= 1.0 - 0.82 * ((grade - 0.09) / 0.30).clamp(0.0, 1.0);
         }
         best
     }
@@ -203,8 +283,25 @@ impl UrbanField for SettlementUrban {
                 continue;
             }
             let g = |c: V2, s: f64| (-(p.dist(c) / (site.radius_m * s)).powi(2)).exp();
-            let base =
-                g(site.centre + (site.core - site.centre), 0.5).max(0.62 * g(site.sub_core, 0.28));
+            let base = match self.profile {
+                CityProfile::Auto => g(site.centre + (site.core - site.centre), 0.5)
+                    .max(0.62 * g(site.sub_core, 0.28)),
+                CityProfile::Beijing => {
+                    // A low historic centre and taller east and northwest districts.
+                    let inner = g(site.centre, 0.19);
+                    (0.42 + 0.53 * g(site.core, 0.24) + 0.29 * g(site.sub_core, 0.26))
+                        * (1.0 - 0.48 * inner)
+                }
+                CityProfile::Shanghai => {
+                    0.32 + 0.68 * g(site.core, 0.34).max(0.86 * g(site.sub_core, 0.38))
+                }
+                CityProfile::Chongqing => {
+                    0.38 + 0.62 * g(site.core, 0.35).max(0.92 * g(site.sub_core, 0.32))
+                }
+                CityProfile::Kuitun => {
+                    0.31 + 0.40 * g(site.core, 0.17).max(0.65 * g(site.sub_core, 0.13))
+                }
+            };
             best = best.max(site.weight * base * self.urbanness(p).max(0.0).sqrt());
         }
         best
@@ -255,15 +352,20 @@ impl WorldFabric {
         roads: &[Road],
         seed: u64,
     ) -> Result<Self, worldgen_core::Error> {
+        Self::with_profile(terrain, grid, settlements, roads, seed, CityProfile::Auto)
+    }
+
+    pub fn with_profile(
+        terrain: &TerrainData,
+        grid: WorldGrid,
+        settlements: &[SettlementSite],
+        roads: &[Road],
+        seed: u64,
+        profile: CityProfile,
+    ) -> Result<Self, worldgen_core::Error> {
         let centrelines: Vec<Polyline> = roads.iter().map(|r| road_centreline_m(r, grid)).collect();
         let classes: Vec<RoadClass> = roads.iter().map(|r| r.class.contract()).collect();
-        let urban = Arc::new(SettlementUrban::new(
-            settlements,
-            grid,
-            &centrelines,
-            &classes,
-            seed,
-        ));
+        let mut urban = SettlementUrban::new(settlements, grid, &centrelines, &classes, seed);
         let pinned = PinnedSet::new(
             roads
                 .iter()
@@ -277,9 +379,12 @@ impl WorldFabric {
         );
         let rivers = Arc::new(Rivers::from_terrain(terrain, grid));
         let water = WorldWater::new(terrain, grid, rivers.clone());
+        let height = Arc::new(GridHeight::new(terrain, grid));
+        urban.configure(profile, height.clone(), &rivers);
+        let urban = Arc::new(urban);
         let fields = Fields::new(urban.clone())
             .with_water(Arc::new(water))
-            .with_height(Arc::new(GridHeight::new(terrain, grid)))
+            .with_height(height)
             .with_pinned(Arc::new(pinned));
         // The lattice cell is 2048 m; the frame is the smallest power-of-two square that holds the world.
         let world_m = f64::from(grid.world_size_km) * 1000.0 + 4096.0;
@@ -289,6 +394,33 @@ impl WorldFabric {
         let config = RoadsConfig {
             lattice_level,
             ..RoadsConfig::default()
+        };
+        let config = match profile {
+            CityProfile::Auto => config,
+            CityProfile::Beijing => RoadsConfig {
+                corner_jitter: 0.04,
+                warp_amp_m: 14.0,
+                wiggle_amp_m: 1.0,
+                ..config
+            },
+            CityProfile::Shanghai => RoadsConfig {
+                corner_jitter: 0.12,
+                warp_amp_m: 38.0,
+                wiggle_amp_m: 2.5,
+                ..config
+            },
+            CityProfile::Chongqing => RoadsConfig {
+                corner_jitter: 0.23,
+                warp_amp_m: 76.0,
+                wiggle_amp_m: 6.0,
+                ..config
+            },
+            CityProfile::Kuitun => RoadsConfig {
+                corner_jitter: 0.012,
+                warp_amp_m: 5.0,
+                wiggle_amp_m: 0.45,
+                ..config
+            },
         };
         let engine = worldgen_roads::engine(Seed::new(seed), frame, config, fields)?;
         Ok(Self {
@@ -626,5 +758,54 @@ impl WorldFabric {
             fields,
             river_width_m,
         })
+    }
+}
+
+#[cfg(test)]
+mod profile_tests {
+    use super::*;
+
+    fn town(profile: CityProfile) -> SettlementUrban {
+        SettlementUrban {
+            sites: vec![Site {
+                centre: v2(1000.0, 1000.0),
+                radius_m: 1000.0,
+                strength: 1.0,
+                weight: 1.0,
+                phase: 0.0,
+                seed: Seed::new(42),
+                lobes: Vec::new(),
+                core: v2(1350.0, 1000.0),
+                sub_core: v2(720.0, 780.0),
+            }],
+            profile,
+            slope_grid: None,
+        }
+    }
+
+    #[test]
+    fn city_profiles_separate_street_spacing_and_height() {
+        let capital = town(CityProfile::Beijing);
+        let coast = town(CityProfile::Shanghai);
+        let oasis = town(CityProfile::Kuitun);
+        let site = &capital.sites[0];
+        assert!(capital.intensity(site.centre) < capital.intensity(site.core));
+        assert!(coast.local_spacing_scale() < capital.local_spacing_scale());
+        assert!(capital.local_spacing_scale() < oasis.local_spacing_scale());
+        assert!(coast.intensity(site.core) > oasis.intensity(site.core));
+        assert_eq!(town(CityProfile::Auto).local_spacing_scale(), 1.0);
+    }
+
+    #[test]
+    fn city_profiles_spare_steep_slopes() {
+        let mut city = town(CityProfile::Chongqing);
+        let p = city.sites[0].centre;
+        let flat = city.urbanness(p);
+        city.slope_grid = Some(Arc::new(GridHeight {
+            size: 3,
+            cell_m: 1000.0,
+            height: [0.0, 500.0, 1000.0].repeat(3),
+        }));
+        assert!(city.urbanness(p) < flat * 0.25);
     }
 }

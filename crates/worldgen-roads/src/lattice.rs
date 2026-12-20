@@ -215,6 +215,11 @@ pub(crate) fn make_chord_reaching(
     {
         // Cumulative count of this rung's streets along the chord.
         let built = reached(spec);
+        let scale = if spec.level <= 2 {
+            urban.local_spacing_scale().clamp(0.7, 1.5)
+        } else {
+            1.0
+        };
         let at = |t: f64| {
             let x = t * n as f64;
             let k = (x.floor() as usize).min(n - 1);
@@ -223,7 +228,7 @@ pub(crate) fn make_chord_reaching(
         let mut cumulative = vec![0.0];
         for k in 0..n {
             let urbanness = 0.5 * (built[k] + built[k + 1]);
-            let per_metre = spacing(spec, urbanness).map_or(0.0, |s| 1.0 / s);
+            let per_metre = spacing(spec, urbanness).map_or(0.0, |s| 1.0 / (s * scale));
             cumulative.push(cumulative.last().unwrap() + step * per_metre);
         }
         let total = *cumulative.last().unwrap();
@@ -245,7 +250,7 @@ pub(crate) fn make_chord_reaching(
             }
             let t = (k as f64 + (target - cumulative[k]) / span) / n as f64;
             let pos = a.lerp(b, t);
-            let local = spacing(spec, at(t)).unwrap_or(spec.base_spacing_m);
+            let local = spacing(spec, at(t)).unwrap_or(spec.base_spacing_m) * scale;
             let from_ends = (t * len).min((1.0 - t) * len);
             if from_ends < (0.35 * local).clamp(16.0, MIN_GAP_M) {
                 continue;

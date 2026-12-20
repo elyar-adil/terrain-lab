@@ -443,7 +443,10 @@ impl MeshBuilder {
         }
         if let Some(uvs) = uvs {
             buffers.with_uvs = true;
-            buffers.uvs.get_or_insert_with(Vec::new).extend_from_slice(uvs);
+            buffers
+                .uvs
+                .get_or_insert_with(Vec::new)
+                .extend_from_slice(uvs);
         }
         let base = (buffers.positions.len() / 3) as u32;
         buffers.positions.extend_from_slice(positions);

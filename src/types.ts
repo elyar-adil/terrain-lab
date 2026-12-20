@@ -4,7 +4,10 @@ import type { FarLook } from "./city/farLook";
 export type TerrainPreset = "arid" | "temperate" | "glacial";
 export type Landform = "mountainRange" | "hills" | "plains" | "plateau" | "coastal" | "archipelago";
 
+export type CityProfile = "auto" | "beijing" | "shanghai" | "chongqing" | "kuitun";
+
 export interface SimulationConfig {
+  cityProfile?: CityProfile;
   seed: number;
   preset: TerrainPreset;
   landform: Landform;

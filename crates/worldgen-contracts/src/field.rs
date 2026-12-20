@@ -59,6 +59,12 @@ pub trait WaterField: Send + Sync {
 pub trait UrbanField: Send + Sync {
     fn urbanness(&self, p: V2) -> f64;
 
+    /// Relative spacing for local streets. Shared chord ends keep neighbouring
+    /// tiles in agreement even when districts use different block sizes.
+    fn local_spacing_scale(&self) -> f64 {
+        1.0
+    }
+
     /// How intense the development is, from 0 at the thin edge of a town to 1 at
     /// its heart: building height and the share of shops follow it. Where a field
     /// does not say, the middle of anything built up counts as more intense than

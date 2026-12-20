@@ -34,6 +34,7 @@ fn main() {
         haze: 2.5,
         cloud_coverage: 35.0,
         cloud_speed: 24.0,
+        city_profile: Default::default(),
     };
     let started = Instant::now();
     let terrain = generate(&config, |progress, stage| {

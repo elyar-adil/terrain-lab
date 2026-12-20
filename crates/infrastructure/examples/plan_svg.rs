@@ -31,6 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         preset: TerrainPreset::Temperate,
         landform: match env::var("LANDFORM").as_deref() {
             Ok("coastal") => Landform::Coastal,
+            Ok("hills") => Landform::Hills,
             _ => Landform::Plains,
         },
         grid_size: grid,
@@ -47,6 +48,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         haze: 2.5,
         cloud_coverage: 35.0,
         cloud_speed: 24.0,
+        city_profile: match env::var("CITY_PROFILE").as_deref() {
+            Ok("beijing") => terrain_core::CityProfile::Beijing,
+            Ok("shanghai") => terrain_core::CityProfile::Shanghai,
+            Ok("chongqing") => terrain_core::CityProfile::Chongqing,
+            Ok("kuitun") => terrain_core::CityProfile::Kuitun,
+            _ => terrain_core::CityProfile::Auto,
+        },
     };
     let t = std::time::Instant::now();
     let terrain = generate(&config, |_, _| {})?;

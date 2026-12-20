@@ -9,6 +9,7 @@ import {
   saveProject,
 } from "./api";
 import type {
+  CityProfile,
   GenerationProgress,
   GenerationResult,
   SimulationConfig,
@@ -35,7 +36,35 @@ const LANDFORMS: Record<Landform, { name: string; description: string }> = {
   archipelago: { name: "群岛", description: "岛链、海峡与浅海" },
 };
 
+const CITY_PROFILES = {
+  beijing: { name: "北京", description: "低层内城 · 东部商务区 · 宽街区", landform: "plains", preset: "temperate", rain: 620, evaporation: 790 },
+  shanghai: { name: "上海", description: "滨海平原 · 密集街巷 · 双中心", landform: "coastal", preset: "temperate", rain: 1210, evaporation: 760 },
+  chongqing: { name: "重庆", description: "河谷丘陵 · 坡地路网 · 多中心高层", landform: "hills", preset: "temperate", rain: 1280, evaporation: 700 },
+  kuitun: { name: "奎屯", description: "干旱平原 · 正交长街 · 低层为主", landform: "plains", preset: "arid", rain: 235, evaporation: 1100 },
+} as const;
+
+type City = NonNullable<GenerationResult["modernCities"]>[number];
+
+// Look toward a cluster of occupied blocks, not an outlying isolated tower.
+function districtFocus(city: City) {
+  const cells = new Map<string, { x: number; y: number; weight: number }>();
+  for (const b of city.buildings) {
+    if (!b.footprint.length || !["residential", "commercial", "mixedUse", "civic"].includes(b.useType)) continue;
+    const { x_km: x, y_km: y } = b.footprint[0];
+    const key = Math.floor(x / 0.4) + "," + Math.floor(y / 0.4);
+    const cell = cells.get(key) ?? { x: 0, y: 0, weight: 0 };
+    const w = Math.max(1, b.heightMetres) ** 1.5;
+    cell.x += x * w;
+    cell.y += y * w;
+    cell.weight += w;
+    cells.set(key, cell);
+  }
+  const best = Array.from(cells.values()).sort((a, b) => b.weight - a.weight)[0];
+  return best ? { xKm: best.x / best.weight, yKm: best.y / best.weight } : null;
+}
+
 const DEFAULT_CONFIG: SimulationConfig = {
+  cityProfile: "auto",
   seed: 284735,
   preset: "temperate",
   landform: "mountainRange",
@@ -159,9 +188,11 @@ function App() {
         minX = Math.min(minX, node.point.x_km); maxX = Math.max(maxX, node.point.x_km);
         minY = Math.min(minY, node.point.y_km); maxY = Math.max(maxY, node.point.y_km);
       }
+      if (!Number.isFinite(minX)) minX = maxX = city.frame.origin.x_km;
+      if (!Number.isFinite(minY)) minY = maxY = city.frame.origin.y_km;
       const xKm = (minX + maxX) / 2;
       const yKm = (minY + maxY) / 2;
-      const label = index === 0 ? "中心城（县城）"
+      const label = index === 0 ? "中心城"
         : index < 4 ? `镇区 ${index}`
         : `村庄 ${index - 3}`;
       return { label, xKm, yKm, spanKm: index === 0 ? 6 : index < 4 ? 3.5 : 1.6 };
@@ -236,6 +267,20 @@ function App() {
     }));
   };
 
+  const chooseCity = (cityProfile: CityProfile) => {
+    if (cityProfile === "auto") {
+      update("cityProfile", "auto");
+      return;
+    }
+    const city = CITY_PROFILES[cityProfile];
+    const climate = PRESETS[city.preset];
+    setConfig((current) => ({
+      ...current, cityProfile, landform: city.landform, preset: city.preset,
+      rainfall: city.rain, evaporation: city.evaporation,
+      windSpeed: climate.windSpeed, windDirection: climate.windDirection,
+    }));
+  };
+
   const chooseLandform = (landform: Landform) => update("landform", landform);
 
   const randomizeSeed = () => update("seed", Math.floor(Math.random() * 2_147_483_647));
@@ -248,6 +293,13 @@ function App() {
     try {
       const next = await generateTerrain(config);
       setResult(next);
+      const main = next.modernCities?.[0];
+      const district = main && config.cityProfile && config.cityProfile !== "auto" && !automation
+        ? districtFocus(main) : null;
+      setCityFocus(district ? {
+        ...district, spanKm: isConstrainedDevice ? 1.7 : 0.95,
+        nonce: Date.now(), pitchDeg: 26, azimuthDeg: 155,
+      } : null);
       setViewMode("3d");
       setCitySceneIndex(null);
       setProgress(1);
@@ -383,6 +435,18 @@ function App() {
 
       <section className="workspace">
         <aside className={`sidebar left-panel${sheet === "left" ? " sheet-open" : ""}`}>
+          <section className="city-profile">
+            <div className="section-title"><span>城市风格</span><em>生成预设</em></div>
+            <div className="city-choices">
+              {(["auto", "beijing", "shanghai", "chongqing", "kuitun"] as const).map((id) => (
+                <button key={id} disabled={busy} aria-pressed={(config.cityProfile ?? "auto") === id}
+                  onClick={() => chooseCity(id)}>{id === "auto" ? "自动" : CITY_PROFILES[id].name}</button>
+              ))}
+            </div>
+            <small>{config.cityProfile && config.cityProfile !== "auto"
+              ? CITY_PROFILES[config.cityProfile].description + "。生成后进入中心城区。"
+              : "按地形生成城镇。选择城市会同步设置地貌和气候，可再调整。"}</small>
+          </section>
           <section>
             <div className="section-title"><span>地貌骨架</span><em>01</em></div>
             <div className="landform-grid">
@@ -399,7 +463,7 @@ function App() {
             <div className="preset-grid">
               {(Object.keys(PRESETS) as TerrainPreset[]).map((id) => (
                 <button key={id} className={`preset-card ${config.preset === id ? "active" : ""}`} onClick={() => choosePreset(id)} disabled={busy}>
-                  <strong>{PRESETS[id].name}</strong><small>{PRESETS[id].description}</small>
+                  <strong>{id === "arid" && config.landform === "plains" ? "干旱内陆" : PRESETS[id].name}</strong><small>{PRESETS[id].description}</small>
                 </button>
               ))}
             </div>
