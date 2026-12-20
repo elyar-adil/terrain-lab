@@ -292,7 +292,7 @@ fn extent_of(network: &Network) -> [f32; 4] {
 
 /// Derive a whole city scene.
 pub fn build_city_scene(city: &ModernCity, budget: SceneBudget) -> CityScene {
-    build_scene(derive_city(city), city, None, budget)
+    build_scene(derive_city(city), city, None, budget, None)
 }
 
 /// A city's street network, derived once for the whole town: what every one
@@ -334,7 +334,16 @@ pub fn build_city_scene_tile(
         &content,
         Some((min, max)),
         budget,
+        None,
     )
+}
+
+/// Native consumers take ownership of the raw buffers before transport encoding.
+pub fn native_geometry(city: &ModernCity, mut budget: SceneBudget) -> (SceneGeometry, SceneStats) {
+    let mut raw = SceneGeometry::default();
+    budget.standard_textures = false;
+    let scene = build_scene(derive_city(city), city, None, budget, Some(&mut raw));
+    (raw, scene.stats)
 }
 
 /// The scene of `city`'s plots, buildings and water with the streets of
@@ -344,6 +353,7 @@ fn build_scene(
     city: &ModernCity,
     crop: Option<([f32; 2], [f32; 2])>,
     budget: SceneBudget,
+    raw: Option<&mut SceneGeometry>,
 ) -> CityScene {
     let mut builder = MeshBuilder::new();
     // The river's water lies below the ground: structures in the channel (bridge
@@ -525,7 +535,12 @@ fn build_scene(
             );
         }
     }
-    let (meshes, instances) = encode_geometry(geometry);
+    let (meshes, instances) = if let Some(out) = raw {
+        *out = geometry;
+        (Vec::new(), Vec::new())
+    } else {
+        encode_geometry(geometry)
+    };
     let mut texture_set = if budget.standard_textures {
         standard_textures(&city.climate, &budget)
     } else {

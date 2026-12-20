@@ -1,10 +1,15 @@
 # 风与水 · 无限地貌实验室
 
-桌面优先的程序化世界模型。当前阶段使用原生 Rust 生成地貌、气候、河网和地表覆盖，并合成可重复的正射自然色影像；后续世界层将在这些语义数据上生成道路、城市、桥梁和建筑。
+面向 Agent 的原生 Rust 地形、道路与城市生成工具。默认入口是 `terrain-lab`，使用自研 CPU 渲染器直接输出 PNG。构建和运行说明见 [原生工具文档](crates/native/README.md)。
+
+```sh
+cargo run --release -- generate crates/native/beijing.json district
+cargo run --release -- render district/city.json district/view.json preview.png
+```
 
 项目的最终视觉验收标准见 [`QUALITY_BAR.md`](QUALITY_BAR.md)：生成的无人自然区域与同尺度真实卫星影像进行盲测时，人类观察者应无法可靠区分。
 
-## 当前能力
+## 项目能力（含旧版界面）
 
 - 干旱高山、温带湿润和高寒冰川三种地貌预设
 - 山脉、丘陵、平原、高原、海岸和群岛六类独立地貌骨架
@@ -23,13 +28,13 @@
 - `src-tauri`：桌面命令、后台任务和本地文件导出
 - `src`：React/TypeScript 专业工作台
 
-该结构允许未来为 `terrain-core` 增加 WASM 适配器，但当前版本只开发桌面客户端。
+原生入口位于 `crates/native`。旧版工作台保留在仓库内，原生命令无需构建它。
 
 ## 工程约定
 
 共用代码放哪里、如何检查、哪些重复是有意保留的，见 [`docs/conventions.md`](docs/conventions.md)。
 
-## 开发
+## 旧版工作台开发
 
 需要 Node.js、npm、Rust stable、Windows WebView2 和 Visual Studio C++ Build Tools。
 

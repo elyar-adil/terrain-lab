@@ -1,0 +1,6 @@
+{
+  "cityProfile": "beijing", "seed": 284735, "preset": "temperate",
+  "landform": "plains", "gridSize": 512, "worldSizeKm": 80,
+  "rainfall": 1275, "evaporation": 600, "windSpeed": 7,
+  "windDirection": 225, "sunAzimuth": 235, "sunElevation": 42, "haze": 2.5
+}
