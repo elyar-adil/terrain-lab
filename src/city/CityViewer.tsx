@@ -283,11 +283,18 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
       const agentCount = scene.traffic.agents.length;
       const bodyMaterial = materials.get("car/body");
       const glassMaterial = materials.get("car/glass");
+      const wheelMaterial = materials.get("car/wheel");
       const fleet = handles.carBody
         ? new THREE.InstancedMesh(handles.carBody, bodyMaterial, Math.max(1, agentCount))
         : null;
       const fleetGlass = handles.carGlass
         ? new THREE.InstancedMesh(handles.carGlass, glassMaterial, Math.max(1, agentCount))
+        : null;
+      // Wheel geometry already contains all four wheels at the correct axle and
+      // track positions. Draw it as a matching instanced layer so moving cars
+      // retain tyre sidewalls and rims instead of reading as body-only proxies.
+      const fleetWheels = handles.carWheel
+        ? new THREE.InstancedMesh(handles.carWheel, wheelMaterial, Math.max(1, agentCount))
         : null;
       if (fleet) {
         fleet.count = agentCount;
@@ -311,6 +318,14 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
         fleetGlass.frustumCulled = false;
         fleetGlass.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
         world.add(fleetGlass);
+      }
+      if (fleetWheels) {
+        fleetWheels.count = agentCount;
+        fleetWheels.castShadow = true;
+        fleetWheels.receiveShadow = true;
+        fleetWheels.frustumCulled = false;
+        fleetWheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+        world.add(fleetWheels);
       }
 
       // Signal lenses: one instanced sphere per aspect, holding every lamp of
@@ -425,9 +440,11 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
           dummy.updateMatrix();
           fleet.setMatrixAt(index, dummy.matrix);
           if (fleetGlass) fleetGlass.setMatrixAt(index, dummy.matrix);
+          if (fleetWheels) fleetWheels.setMatrixAt(index, dummy.matrix);
         }
         fleet.instanceMatrix.needsUpdate = true;
         if (fleetGlass) fleetGlass.instanceMatrix.needsUpdate = true;
+        if (fleetWheels) fleetWheels.instanceMatrix.needsUpdate = true;
       };
       drawFleet(scene.traffic.agents);
 
