@@ -489,6 +489,12 @@ impl Pass<'_> {
                         m if m.starts_with("car/body") => 0.27,
                         m if m.starts_with("car/chrome") || m.starts_with("car/rim") => 0.24,
                         "metal.ac" | "rail.steel" | "furniture/lamp" => 0.42,
+                        // Bridge decks use separate physical materials.  Their
+                        // large uninterrupted faces make an overly uniform
+                        // fallback grey especially obvious in a street view.
+                        "bridge.steel" => 0.30,
+                        "bridge.concrete" => 0.88,
+                        "bridge.stone" => 0.76,
                         "sidewalk" | "parcel.paving" | "kerb" => 0.76,
                         "sign/board" | "sign/vert" => 0.52,
                         _ if glass => 0.15,
@@ -608,6 +614,26 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
             }
         }
         "metal.ac" => V::new(192., 190., 178.) * (0.94 + noise * 0.09),
+        // Concrete parapets and piers carry broad, close-range faces.  Keep
+        // the albedo restrained and add low-frequency form variation so they
+        // read as cast concrete rather than a flat modelling colour.
+        "bridge.concrete" => {
+            let aggregate = street::noise(p.x * 1.7 + p.y * 0.31, p.z * 1.7)
+                + hash(p.x * 0.21, p.z * 0.21) * 0.35;
+            V::new(151., 149., 143.) * (0.86 + aggregate * 0.16)
+        }
+        "bridge.stone" => {
+            let grain = street::noise(p.x * 2.4, p.z * 2.4) * 0.18
+                + hash(p.x * 0.48 + p.y, p.z * 0.48) * 0.12;
+            V::new(135., 128., 115.) * (0.88 + grain)
+        }
+        "bridge.steel" => {
+            // Bridge steel is normally painted.  Geometry supplies the paint
+            // colour as a linear tint, while this variation keeps long girders
+            // from becoming one perfectly uniform strip.
+            let paint = reflectance(tint);
+            paint * (0.84 + 0.12 * noise) + V::new(8., 9., 10.)
+        }
         "signal.red" | "signal.green" | "signal.amber" | "signal.off" => V::new(19., 25., 24.),
         "furniture/sign.roundabout" | "furniture/gantry.board" => V::new(16., 77., 149.),
         "furniture/sign.glyph" => V::new(226., 223., 211.),
