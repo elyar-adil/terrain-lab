@@ -1174,12 +1174,15 @@ pub(super) fn grid_fits(junction: &Junction) -> bool {
 /// line count is capped for the same reason: a 5 m grid across a 60 m box is 200
 /// quads a junction, and past a handful of junctions that is a triangle budget
 /// spent on paint nobody sees from a car.
-fn yellow_grid_box(junction: &Junction, builder: &mut MeshBuilder, _spec: &JunctionSpec) {
+fn yellow_grid_box(junction: &Junction, builder: &mut MeshBuilder, spec: &JunctionSpec) {
     let inset = crate::math::inset_ring(&junction.ring, 2.6);
     if inset.len() < 3 {
         return;
     }
-    let width = 0.085_f32;
+    // Keep the no-stopping box fully data-driven. Different road authorities
+    // use visibly different grid pitches and paint widths, so these values
+    // belong to JunctionSpec rather than being renderer constants.
+    let width = (spec.yellow_grid_width * 0.5).max(0.01);
     // Inset, a box with a narrow notch between two of its legs (two ramps at
     // a terminal) folds out past its own edge there; the paint keeps to the
     // box itself.
@@ -1206,7 +1209,7 @@ fn yellow_grid_box(junction: &Junction, builder: &mut MeshBuilder, _spec: &Junct
         lo = Vec2::new(lo.x.min(point.x), lo.y.min(point.y));
         hi = Vec2::new(hi.x.max(point.x), hi.y.max(point.y));
     }
-    let spacing = 4.4_f32;
+    let spacing = spec.yellow_grid_pitch.max(0.5);
     let reach = (hi.x - lo.x) + (hi.y - lo.y);
     for sign in [1.0_f32, -1.0] {
         // Lines x + sign*z = c.
@@ -1315,7 +1318,10 @@ fn give_way_across_approach(
         let pitch = width / count as f32;
         for index in 0..count {
             let centre = base + right * ((index as f32 + 0.5 - count as f32 * 0.5) * pitch);
-            let half_pitch = pitch * 0.4;
+            // The triangle base is a jurisdiction-level dimension. Keep a
+            // small gap between adjacent triangles when a narrow approach
+            // makes the available pitch smaller than the configured width.
+            let half_pitch = (spec.give_way_width * 0.5).min(pitch * 0.45);
             let p0 = centre - right * half_pitch;
             let p1 = centre + right * half_pitch;
             let apex = centre + along * spec.give_way_depth;
