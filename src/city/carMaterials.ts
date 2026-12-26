@@ -127,9 +127,12 @@ export function carMaterials(): Array<[string, THREE.Material]> {
     // for `vertexColors` with no `color` attribute makes WebGL supply the default
     // generic attribute, which is (0,0,0,1) — so every car renders pure black, and
     // the draw-call counter is perfectly happy about it.
-    // Paint is a metallic base under a clear coat: the lacquer is what gives a
-    // car its second, sharper reflection.
-    ["car/body", new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.42, metalness: 0.55, clearcoat: 1.0, clearcoatRoughness: 0.035, envMapIntensity: 1.0 })],
+    // Automotive paint is a dielectric pigment under a lacquer clear coat. A
+    // metallic base makes the whole body reflect like bare aluminium and loses
+    // the broad coloured body response seen in photographs. The clear coat is
+    // the metallic-looking layer, so keep the base metalness at zero and let
+    // the coat carry the sharp sky/building reflection.
+    ["car/body", new THREE.MeshPhysicalMaterial({ color: 0xffffff, roughness: 0.34, metalness: 0.0, clearcoat: 1.0, clearcoatRoughness: 0.045, envMapIntensity: 1.0 })],
     // Glazing you can see through: the seats and the wheel behind it are modelled.
     ["car/glass", new THREE.MeshPhysicalMaterial({
       color: 0x1a2428, roughness: 0.03, metalness: 0.0, transparent: true, opacity: 0.8,
@@ -161,7 +164,9 @@ export function carMaterials(): Array<[string, THREE.Material]> {
     // Wheel wells and lamp housings: seen from outside through an opening, so drawn from inside.
     ["car/well", standard({ roughness: 0.9, side: THREE.DoubleSide }, 0x0c0c0d)],
     // The far model (beyond `CAR_NEAR_M`): plain paint, glass as a dark solid.
-    ["car/far.body", standard({ roughness: 0.3, metalness: 0.35, envMapIntensity: 1.0 }, 0xffffff)],
+    // The far LOD keeps the same dielectric paint model. Changing metalness at
+    // the LOD boundary produces a visible flash as traffic crosses the cutoff.
+    ["car/far.body", standard({ roughness: 0.34, metalness: 0.0, envMapIntensity: 1.0 }, 0xffffff)],
     ["car/far.glass", standard({ roughness: 0.12, metalness: 0.5, envMapIntensity: 1.1 }, 0x1c2429)],
     ["car/far.wheel", standard({ roughness: 0.92 }, 0x6a6a70)],
   ];
