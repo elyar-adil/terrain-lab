@@ -59,7 +59,7 @@ pub(super) fn locate(city: &ModernCity, v: &mut View, focus: [f32; 2], mode: usi
         .unwrap_or(2.);
     let (offset, height, pitch) = match mode {
         0 => (
-            road.width_metres * 0.5 - section.sidewalk_metres * 0.41,
+            city_scene::network::kerb_half(&section) + section.sidewalk_metres * 0.75,
             1.80,
             0.068,
         ),
@@ -76,6 +76,52 @@ pub(super) fn locate(city: &ModernCity, v: &mut View, focus: [f32; 2], mode: usi
     ];
     v.radius = if mode == 2 { 240. } else { 170. };
     true
+}
+
+/// Move only along the pavement on a new snap. The walking target is
+/// turned towards the shops, so recover the original road tangent first.
+pub(super) fn space_walker(v: &mut View, geometry: &city_scene::mesh::SceneGeometry) {
+    let [x, _, z] = v.eye;
+    let dx = v.target[0] - x;
+    let dz = v.target[2] - z;
+    let len = dx.hypot(dz);
+    let (u, w) = (dx / len, dz / len);
+    let tangent = (u + 0.19 * w, w - 0.19 * u);
+    let norm = tangent.0.hypot(tangent.1);
+    let mut best = -1.;
+    for step in 0..=12 {
+        for t in [-0.5 * step as f32, 0.5 * step as f32] {
+            let (a, b) = (x + t * tangent.0 / norm, z + t * tangent.1 / norm);
+            let mut score = 4.0_f32;
+            for g in &geometry.instances {
+                let radius = if g.key.starts_with("tree/") {
+                    0.42
+                } else if g.key.starts_with("furniture/lamp") || g.key.starts_with("furniture/pole")
+                {
+                    0.18
+                } else {
+                    continue;
+                };
+                for i in &g.instances {
+                    if i.y.abs() > 1. {
+                        continue;
+                    }
+                    let (px, pz) = (i.x - a, i.z - b);
+                    let along = (px * u + pz * w).clamp(0., 4.);
+                    let clearance = (px - along * u).hypot(pz - along * w) - radius;
+                    score = score.min(clearance.max(0.) + along * 0.14);
+                }
+            }
+            if score > best {
+                best = score;
+                v.eye[0] = a;
+                v.eye[2] = b;
+                if score >= 0.85 {
+                    return;
+                }
+            }
+        }
+    }
 }
 
 /// Only run on a new vehicle snap. Move along the lane tangent within the
@@ -155,6 +201,22 @@ mod tests {
             width: 960,
             height: 540,
         }
+    }
+    #[test]
+    fn walker_avoids_foreground_pole_without_changing_target() {
+        use city_scene::mesh::{Instance, InstanceGroup, SceneGeometry};
+        let mut v = view();
+        v.target = [32., 2., 32. * 0.19];
+        let target = v.target;
+        let mut geo = SceneGeometry::default();
+        geo.instances.push(InstanceGroup {
+            key: "furniture/lamp".into(),
+            instances: vec![Instance::new(0.2, 0., 0., 0., 1., [1.; 3])],
+        });
+        space_walker(&mut v, &geo);
+        assert!(v.eye[0].abs() > 0.5);
+        assert!(v.eye[2].abs() < 0.001);
+        assert_eq!(v.target, target);
     }
     #[test]
     fn driver_snap_respects_neighbouring_lanes_and_decks() {

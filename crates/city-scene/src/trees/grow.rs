@@ -308,12 +308,17 @@ impl<'a, 'b> Grower<'a, 'b> {
         let mut previous: Vec<(Vec3, Vec3)> = Vec::with_capacity(sides);
         for ring in 0..rings {
             let t = ring as f32 / (rings - 1) as f32;
-            let centre = from
+            let mut centre = from
                 + axis * t
                 // The bow is a parabola, so a limb that leaves the trunk steeply
                 // and flattens at the tip is one segment and not two.
                 + Vec3::new(0.0, bow * 4.0 * t * (1.0 - t), 0.0);
-            let radius = (r0 + (r1 - r0) * t) * (1.0 + flare * (1.0 - t).powi(3));
+            if from == Vec3::default() {
+                centre = self.spine(Vec2::new(to.x, to.z), t);
+            }
+            // Confine the buttress to the foot, so the trunk does not read
+            // as a long cone. The main limbs narrow rapidly after branching.
+            let radius = (r0 + (r1 - r0) * t) * (1.0 + flare * (1.0 - t).powi(12));
             let mut current = Vec::with_capacity(sides);
             for side in 0..sides {
                 let a = side as f32 / sides as f32 * TAU;
@@ -387,8 +392,17 @@ impl<'a, 'b> Grower<'a, 'b> {
             1 => 4,
             _ => 3,
         };
-        let rings: u8 = if level == 0 { 3 } else { 2 };
-        self.limb(from, to, radius, radius * 0.5, sides, rings, bow, 0.0);
+        let rings: u8 = match (level, self.arch.layout) {
+            (0, Layout::Whorled) => 3,
+            (0, Layout::Single) => 5,
+            _ => 2,
+        };
+        let bow = match (level, self.arch.layout) {
+            (0, Layout::Single) => bow + length * 0.085,
+            (0, Layout::Whorled) => bow,
+            _ => 0.,
+        };
+        self.limb(from, to, radius, radius * 0.22, sides, rings, bow, 0.0);
         if level >= 2 {
             // A twig: a fine shoot with a clump at its tip and one behind it.
             self.foliage(to, dir, TWIG_TIP, length);
@@ -428,7 +442,9 @@ impl<'a, 'b> Grower<'a, 'b> {
                         + Vec3::new(0.0, -0.85 * self.arch.hang, 0.0))
                     .normalized_or_up();
                 }
-                self.branch(origin, origin + child * reach, radius * 0.5, 1);
+                let mut end = origin + child * reach;
+                self.fit_shoot(&mut end);
+                self.branch(origin, end, radius * (0.56 - 0.26 * t), 1);
             }
             // Foliage along the whole limb, not only at its end.  A real branch
             // carries leaves from where it leaves the trunk out to its tip, and
@@ -468,9 +484,26 @@ impl<'a, 'b> Grower<'a, 'b> {
                 let mut end = origin + twig * reach;
                 // A hanging twig stops short of the ground: nothing below the
                 // planting line.
-                end.y = end.y.max(0.02);
+                self.fit_shoot(&mut end);
                 self.branch(origin, end, radius * 0.5, 2);
             }
+        }
+    }
+
+    // Keep woody tips with their foliage. Previously only cards were
+    // constrained, leaving bare sticks protruding beyond the crown.
+    fn fit_shoot(&self, p: &mut Vec3) {
+        let floor = self.plan.base * (1. - 0.65 * self.arch.hang);
+        p.y = p.y.clamp(floor, self.plan.top - 0.008);
+        let limit = self
+            .plan
+            .radius_at(&self.arch, p.y.max(self.plan.base + 0.03))
+            .max(self.plan.radius * 0.18);
+        let r = p.x.hypot(p.z);
+        if r > limit {
+            let factor = limit / r;
+            p.x *= factor;
+            p.z *= factor;
         }
     }
 
@@ -485,16 +518,16 @@ impl<'a, 'b> Grower<'a, 'b> {
         } else {
             self.rng.direction() * 0.030
         };
-        let leader = self.plan.base + (self.plan.top - self.plan.base) * 0.90;
+        let leader = self.plan.top;
         // The leader: a real trunk with a real flare at the foot, thinning as it
         // climbs.
         self.limb(
             Vec3::new(0.0, 0.0, 0.0),
             self.spine(lean, leader),
             self.plan.trunk_r,
-            self.plan.trunk_r * 0.26,
+            self.plan.trunk_r * 0.085,
             self.trunk_sides(),
-            3,
+            10,
             0.0,
             0.9,
         );
@@ -516,14 +549,14 @@ impl<'a, 'b> Grower<'a, 'b> {
     /// Whorled tiers on a clear leader: a dawn redwood, a fir, a deodar.
     fn whorled_trunk(&mut self) {
         let lean = self.rng.direction() * 0.022;
-        let spine_top = self.plan.top * 0.995;
+        let spine_top = self.plan.top;
         self.limb(
             Vec3::new(0.0, 0.0, 0.0),
             self.spine(lean, spine_top),
             self.plan.trunk_r,
-            self.plan.trunk_r * 0.20,
+            self.plan.trunk_r * 0.085,
             self.trunk_sides(),
-            4,
+            10,
             0.0,
             1.1,
         );
@@ -550,7 +583,7 @@ impl<'a, 'b> Grower<'a, 'b> {
                 // lifts a little; a deodar's runs out flat and drops at the tip.
                 let lift = self.arch.climb * reach * self.rng.range(0.35, 1.0);
                 let tip = attach + Vec3::new(angle.cos() * reach, lift, angle.sin() * reach);
-                self.branch(attach, tip, self.plan.trunk_r * 0.30, 0);
+                self.branch(attach, tip, self.plan.trunk_r * (0.30 - 0.22 * share), 0);
             }
         }
     }
@@ -602,19 +635,18 @@ impl<'a, 'b> Grower<'a, 'b> {
         radius: f32,
         index: usize,
     ) {
-        let primary = self.arch.primary;
         // The phase carries the lean, so a leaning trunk does not produce a
         // symmetric crown.
         let angle = self.plan.phase
             + lean.angle() * 0.55
-            + index as f32 / primary as f32 * TAU
+            + index as f32 * 2.399_963
             + self.rng.range(-0.26, 0.26);
         let climb = self.arch.climb * (CLIMB_FLOOR + (1.0 - CLIMB_FLOOR) * share);
         let tip_y = height + climb * (self.plan.top - height) * self.rng.range(0.70, 1.0);
         let reach =
             self.plan.radius_at(&self.arch, tip_y) * self.arch.reach * self.rng.range(0.84, 1.0);
         let tip = attach + Vec3::new(angle.cos() * reach, tip_y - height, angle.sin() * reach);
-        let thickness = radius * self.rng.range(0.72, 1.0);
+        let thickness = radius * (0.66 - 0.52 * share) * self.rng.range(0.72, 1.0);
         self.branch(attach, tip, thickness, 0);
     }
 
@@ -622,7 +654,8 @@ impl<'a, 'b> Grower<'a, 'b> {
     /// straight, which is not the same as exactly straight.
     fn spine(&self, lean: Vec2, height: f32) -> Vec3 {
         let t = (height / self.plan.top.max(0.01)).clamp(0.0, 1.0);
-        Vec3::new(lean.x * t * t, height, lean.y * t * t)
+        let bend = (self.plan.phase + 7.0 * t).sin() * t * (1.0 - t) * 0.035;
+        Vec3::new(lean.x * t * t + bend, height, lean.y * t * t - bend * 0.6)
     }
 
     pub(super) fn trunk_sides(&self) -> u8 {
@@ -639,7 +672,9 @@ impl<'a, 'b> Grower<'a, 'b> {
     /// species' profile and not whatever the random branch lengths happened to
     /// add up to. This is the constraint that makes a `水杉` a spire.
     fn clamp_into_crown(&self, point: &mut Vec3) {
-        let limit = self.plan.radius_at(&self.arch, point.y);
+        let angle = point.z.atan2(point.x);
+        let lobe = 0.935 + 0.065 * (5. * angle + self.plan.phase + point.y * 8.).sin();
+        let limit = self.plan.radius_at(&self.arch, point.y) * lobe;
         let flat = Vec2::new(point.x, point.z).length();
         if limit <= 1.0e-4 {
             // No room at this height at all: a fan's bare foot, the gap under a

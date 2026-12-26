@@ -1,16 +1,15 @@
-//! The signs of a Chinese street, as geometry: the shop board over every unit
-//! (and a second one on the first floor for restaurants and gyms), the hanging
+//! The signs of a Chinese street, as geometry: the shop board over every unit, the hanging
 //! vertical sign, the barber's pole at the door, and a tower's company name in
 //! separate letters on its crown.
 //!
 //! What goes on a sign is decided by [`crate::facades::cn_signs`]; this file
 //! decides only where it stands.  The rules are the street's own: signs live on
-//! the ground storey, a few on the first floor, and never higher; a tower
+//! the ground storey; a tower
 //! carries its owner's name as lettering with no board behind it.
 
 use super::cn_kit::{edge_out, face};
 use super::{hash_u32, level};
-use crate::facades::GROUND_STOREY_M;
+
 use crate::facades::cn_shopfront::{SIGN_Y0, SIGN_Y1};
 use crate::facades::cn_signs::{self, BOARD, CROWN, Kind, POLE, VERT};
 use crate::math::{Vec2, Vec3, ring_centroid};
@@ -215,23 +214,8 @@ pub(super) fn shop_signs(
         (u0, v0, u1, v1),
         tint,
     );
-    // A restaurant, game room or gym often takes the first floor too.
-    if hash01(key, 3) < 0.30 {
-        let upper = cn_signs::pick_board(bays, key ^ 0x5bd1_e995, true);
-        let (u0, v0, u1, v1) = cn_signs::board_uv(upper);
-        let y0 = level::GROUND + GROUND_STOREY_M + 0.55;
-        board_box(
-            builder,
-            p0 + along * 0.15,
-            p1 - along * 0.15,
-            out,
-            0.16,
-            y0,
-            y0 + (SIGN_Y1 - SIGN_Y0),
-            (u0, v0, u1, v1),
-            tint,
-        );
-    }
+    // The generated retail lease covers only the ground floor. Keep the
+    // storeys above free for the windows of independent occupants.
     // The vertical hanging sign at the unit's left-hand pier.
     if hash01(key, 5) < 0.17 && width > 3.4 {
         let vert = cn_signs::pick_vert(key ^ 0x1b87_3593);

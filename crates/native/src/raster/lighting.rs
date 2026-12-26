@@ -13,6 +13,7 @@ pub(super) struct Surface {
     pub glass: bool,
     pub roughness: f32,
     pub leaf: bool,
+    pub silk: bool,
 }
 
 fn linear(rgb: V) -> V {
@@ -40,14 +41,14 @@ fn sky(d: V) -> V {
     if d.y < 0. {
         return V::new(0.065, 0.061, 0.049);
     }
-    V::new(0.48, 0.55, 0.67).lerp(V::new(0.19, 0.32, 0.57), d.y.sqrt())
+    V::new(0.48, 0.55, 0.67).lerp(V::new(0.26, 0.36, 0.52), d.y.sqrt())
 }
 fn sun(shadow: &Shadow, p: V, n: V) -> V {
     let cosine = (-shadow.cam.forward).dot(n).max(0.);
     if cosine <= 0. {
         return V::default();
     }
-    V::new(1.65, 1.41, 1.11) * (cosine * shadow.visibility(p + n * 0.075))
+    V::new(2.22, 1.96, 1.63) * (cosine * shadow.visibility(p + n * 0.075))
 }
 // Cook-Torrance direct specular term with GGX distribution, Schlick
 // Fresnel and separable Smith masking. Dielectric surfaces only.
@@ -153,7 +154,7 @@ pub(super) fn display(v: V) -> V {
     // Soft shoulder in linear space followed by display gamma.
     let f = |x: f32| {
         let x = x.max(0.) * 1.36;
-        let compressed = x * (1. + 0.17 * x) / (1. + x + 0.17 * x * x);
+        let compressed = x * (0.58 + 1.35 * x) / (1. + 1.28 * x + 1.35 * x * x);
         compressed.powf(1. / 2.2) * 255.
     };
     V::new(f(v.x), f(v.y), f(v.z))
@@ -161,7 +162,6 @@ pub(super) fn display(v: V) -> V {
 pub(super) fn resolve(
     scene: Option<&Scene>,
     surfaces: &[Surface],
-    depth: &[f32],
     shadow: &Shadow,
     img: &mut RgbImage,
     view: &View,
@@ -206,9 +206,24 @@ pub(super) fn resolve(
             let mut diffuse = light[i] + direct;
             if s.leaf {
                 // Thin leaves transmit some sunlight from the opposite side.
-                diffuse = diffuse + sun(shadow, s.p, -s.n) * 0.38 + sky(UP) * 0.10;
+                let forward = (-eye.dot(-shadow.cam.forward)).max(0.).powi(4);
+                let transmitted = mul(sun(shadow, s.p, -s.n), V::new(0.53, 0.67, 0.27));
+                diffuse = mul(diffuse, V::new(1.04, 1., 0.76))
+                    + transmitted * (0.76 + 0.62 * forward)
+                    + V::new(0.04, 0.055, 0.023);
+            }
+            if s.silk {
+                // Scattered skylight through the drum, with a grazing fibre sheen.
+                let rim = (1. - eye.dot(s.n).clamp(0., 1.)).powi(3);
+                diffuse = diffuse
+                    + mul(sun(shadow, s.p, -s.n), V::new(0.38, 0.09, 0.04))
+                    + V::new(0.32, 0.18, 0.13) * (1. + rim);
             }
             let mut color = mul(linear(s.color), diffuse) + s.emission;
+            if s.silk {
+                color =
+                    color + V::new(0.14, 0.054, 0.036) * (1. - eye.dot(s.n).clamp(0., 1.)).powi(4);
+            }
             if s.roughness < 1. {
                 color = color + direct * highlight(s.n, eye, -shadow.cam.forward, s.roughness);
             }
@@ -233,7 +248,7 @@ pub(super) fn resolve(
                 let fresnel = f0 + (1. - f0) * (1. - cosine).powi(5);
                 color = color.lerp(spec, fresnel);
             }
-            let haze = 1. - (-depth[i] / 2650.).exp();
+            let haze = 1. - (-s.p.distance(vec(view.eye)) / 2650.).exp();
             let air = V::new(0.82, 0.97, 1.18);
             pixel.copy_from_slice(&rgb(display(color.lerp(air, haze) * view.exposure.exp2())).0);
         });

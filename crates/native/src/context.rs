@@ -34,14 +34,26 @@ pub fn surround(
             continue;
         }
         for i in 0..ring.len() {
-            mesh.wall(
-                "wall.render",
-                ring[i],
-                ring[(i + 1) % ring.len()],
-                -2.,
-                b.height_metres,
+            let (a, end) = (ring[i], ring[(i + 1) % ring.len()]);
+            let w = a.distance(end);
+            let height = b.height_metres;
+            // Never wrap a partial opening round a corner or through a roof.
+            if w < 2.5 || height < 2.8 {
+                mesh.wall("wall.render", a, end, -2., height, None);
+                continue;
+            }
+            let bays = (w / 3.35).round().max(1.);
+            let floors = (height / 3.15).round().max(1.);
+            let bottom = -2. * floors / height;
+            mesh.quad_uv(
+                "skyline",
+                Vec3::from_plan(a, -2.),
+                Vec3::from_plan(end, -2.),
+                Vec3::from_plan(end, height),
+                Vec3::from_plan(a, height),
+                [(0., bottom), (bays, bottom), (bays, floors), (0., floors)],
                 None,
-            )
+            );
         }
         mesh.ground_uv("roof", &ring, b.height_metres, None);
     }

@@ -140,7 +140,14 @@ fn district(
         return Err("empty district".into());
     }
     let roads = network.near([x - r, z - r], [x + r, z + r], 10.);
-    let (mut raw, stats) = native_scene(&local, roads, SceneBudget::default());
+    let (mut raw, stats) = native_scene(
+        &local,
+        roads,
+        SceneBudget {
+            vehicles: 0,
+            ..Default::default()
+        },
+    );
     context::surround(
         city,
         &local,

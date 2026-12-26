@@ -25,13 +25,42 @@ pub(super) fn asphalt(p: V) -> f32 {
     let (x, z) = (p.x, p.z);
     let coarse = noise(x * 0.23, z * 0.23);
     let grit = noise(x * 13., z * 13.);
-    let fine = hash(x * 135., z * 135.);
+    let fine = noise(x * 32., z * 32.);
     let age = noise(x * 0.51, z * 0.51);
     // Sparse branching bitumen seams, with fractured edges at three scales.
     let warp = noise(x * 3., z * 3.) * 0.10 + grit * 0.036;
     let joint = (noise(x * 0.75, z * 0.75) + warp - 0.51).abs();
     let seal = smooth((0.016 - joint) * 100.) * smooth((age - 0.55) * 6.);
-    (0.68 + 0.23 * coarse + 0.13 * age + 0.12 * grit + 0.15 * fine) * (1. - 0.51 * seal)
+    (0.69 + 0.26 * coarse + 0.14 * age + 0.12 * grit + 0.09 * fine) * (1. - 0.43 * seal)
+}
+
+// Local coordinates keep the pleats aligned with each of the two rib cages.
+pub(super) fn silk(q: V) -> V {
+    let y = q.y - 3.;
+    let a = q.z.atan2(q.x - q.x.signum() * 0.42);
+    if y < 0. {
+        if (-0.118..-0.103).contains(&y) {
+            return V::new(231., 163., 59.);
+        }
+        return V::new(182., 17., 21.) * (0.85 + 0.14 * (a * 32.).cos());
+    }
+    let fold = 0.5 + 0.5 * (16. * a + 0.07 * (33. * y).sin()).cos();
+    let thread = noise(a * 95., y * 660.);
+    let pleat = (a * 64. + 1.7 * (y * 44. + a * 4.).sin()).sin();
+    let edge = y.min(0.44 - y);
+    if (0.019..0.023).contains(&edge) || (0.029..0.031).contains(&edge) {
+        return V::new(245., 164., 61.);
+    }
+    V::new(231., 32., 30.)
+        * (0.88 + 0.16 * thread + 0.065 * pleat - 0.34 * fold.powi(6))
+        * (0.69 + 0.31 * smooth(edge * 14.))
+}
+
+// Deposits vary over several slabs and gather in their joints.
+pub(super) fn paving(p: V) -> f32 {
+    let dirt = noise(p.x * 0.42, p.z * 0.42);
+    let patches = noise(p.x * 2.7, p.z * 2.7);
+    0.86 + 0.16 * dirt + 0.12 * patches - 0.19 * smooth((0.43 - dirt) * 4.) * patches
 }
 
 pub(super) fn bark(p: V) -> V {
@@ -39,7 +68,10 @@ pub(super) fn bark(p: V) -> V {
     let warp = noise(u * 7., p.y * 3.) * 0.055;
     let ridge = noise((u + warp) * 44., p.y * 6.);
     let groove = noise(u * 118., p.y * 21.);
-    V::new(89., 76., 60.) * (0.52 + 0.55 * ridge + 0.42 * groove)
+    let patches = noise(u * 4. + p.y * 0.7, p.y * 2.8);
+    let fissure = smooth((0.32 - ridge) * 5.) * smooth((0.65 - patches) * 4.);
+    let light = 0.52 + 0.43 * ridge + 0.33 * groove + 0.26 * patches - 0.32 * fissure;
+    V::new(88., 80., 72.) * light * (0.69 + 0.31 * smooth(p.y * 1.8))
 }
 
 // Unpack the shopfront's sRGB-encoded local coordinates and intersect a ray

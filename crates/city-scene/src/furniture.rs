@@ -326,7 +326,7 @@ fn deco_lamp(builder: &mut MeshBuilder) {
             &[(0.08, 0.0), (0.08, 0.06)],
             10,
         );
-        // The lantern: a paper skin over bamboo ribs, so it bulges between
+        // The lantern: a silk skin over bamboo ribs, so it bulges between
         // sixteen ribs instead of being a turned solid.
         {
             let profile = rounded(
@@ -341,14 +341,16 @@ fn deco_lamp(builder: &mut MeshBuilder) {
                 ],
                 5,
             );
-            let around = 64;
+            let around = 96;
             let rings: Vec<Vec<Vec3>> = profile
                 .iter()
                 .map(|(r, y)| {
                     (0..around)
                         .map(|k| {
                             let angle = k as f32 / around as f32 * std::f32::consts::TAU;
-                            let rib = 1.0 - 0.035 * (0.5 + 0.5 * (angle * 16.0).cos()).powf(3.0);
+                            let fold =
+                                (0.5 + 0.5 * (angle * 16. + 0.07 * (y * 33.).sin()).cos()).powi(3);
+                            let rib = 1. - 0.054 * fold + 0.006 * (angle * 32. + y * 24.).sin();
                             top + Vec3::new(angle.cos() * r * rib, *y, angle.sin() * r * rib)
                         })
                         .collect()
@@ -363,13 +365,28 @@ fn deco_lamp(builder: &mut MeshBuilder) {
             &[(0.08, 0.0), (0.08, 0.06)],
             10,
         );
+        // Silk cords gather under the lower ferrule and fan out under
+        // gravity. Keep the ends independent, with staggered lengths.
         lathe(
             builder,
             lantern,
-            top + Vec3::new(0.0, -0.34, 0.0),
-            &[(0.0, 0.0), (0.035, 0.05), (0.02, 0.28)],
+            top,
+            &[
+                (0.015, -0.058),
+                (0.026, -0.083),
+                (0.019, -0.108),
+                (0.023, -0.119),
+            ],
             12,
         );
+        for k in 0..32 {
+            let a = k as f32 * 2.399963;
+            let (sn, cs) = a.sin_cos();
+            let r = 0.012 + 0.026 * ((k as f32 + 0.5) / 32.).sqrt();
+            let root = top + Vec3::new(cs * r * 0.46, -0.115, sn * r * 0.46);
+            let end = top + Vec3::new(cs * r, -0.34 + 0.012 * (a * 2.4).sin(), sn * r);
+            bar(builder, lantern, root, end, 0.004, 0.0025, 4);
+        }
     }
 }
 
@@ -981,6 +998,9 @@ pub fn footway_obstacles(road: &crate::network::Road) -> Vec<(f32, f32)> {
 
 /// Every prototype, built once per generation.
 pub fn build_prototypes(builder: &mut MeshBuilder, fleet: u64) {
+    build_street_prototypes(builder, Some(fleet))
+}
+pub(crate) fn build_street_prototypes(builder: &mut MeshBuilder, fleet: Option<u64>) {
     street_lamp(builder, "furniture/lamp");
     median_lamp(builder, "furniture/lamp.double");
     deco_lamp(builder);
@@ -996,7 +1016,9 @@ pub fn build_prototypes(builder: &mut MeshBuilder, fleet: u64) {
     bus_shelter(builder, "furniture/shelter");
     rubbish_bin(builder, "furniture/bin");
     phone_kiosk(builder, "furniture/kiosk");
-    crate::car::build_prototypes(builder, fleet);
+    if let Some(seed) = fleet {
+        crate::car::build_prototypes(builder, seed);
+    }
     for key in [
         "furniture/lamp",
         "furniture/lamp.double",
@@ -1045,6 +1067,17 @@ pub struct FurnitureOutput {
 
 /// Place every piece of furniture a city should have.
 pub fn place(network: &Network, builder: &mut MeshBuilder, seed: u32) -> FurnitureOutput {
+    place_distribution(network, builder, seed, false)
+}
+
+// A planted boulevard reserves the kerb for trees, with distribution
+// services below grade. Omit a complete run, including its conductors.
+pub(crate) fn place_distribution(
+    network: &Network,
+    builder: &mut MeshBuilder,
+    seed: u32,
+    underground_on_avenues: bool,
+) -> FurnitureOutput {
     declare(builder);
     let mut rng = Rng::new(seed ^ 0xfa12);
     let mut output = FurnitureOutput::default();
@@ -1151,7 +1184,9 @@ pub fn place(network: &Network, builder: &mut MeshBuilder, seed: u32) -> Furnitu
             let pole_offset = pole_side * (kerb + 1.9);
             let pole_height = 9.0_f32;
             let mut pole_station = POLE_FIRST_M;
-            while pole_station < length - 14.0 {
+            let underground =
+                underground_on_avenues && road.has_sidewalk() && section.sidewalk_metres >= 2.4;
+            while !underground && pole_station < length - 14.0 {
                 let base =
                     path.offset_at(pole_station, road.kerbside(pole_station, pole_offset), 0.0);
                 // The cross-arms run perpendicular to the line of poles, so the
@@ -1812,6 +1847,25 @@ mod tests {
             .find(|group| group.material == "furniture/lamp")
             .expect("no lamp geometry");
         assert_eq!(lamp.instance_of.as_deref(), Some("furniture/lamp"));
+    }
+
+    #[test]
+    fn planted_avenues_keep_lamps_but_not_overhead_distribution() {
+        let (city, mut network) = city();
+        network
+            .roads
+            .retain(|r| r.has_sidewalk() && r.section.sidewalk_metres >= 2.4);
+        let mut builder = MeshBuilder::new();
+        let output = place_distribution(&network, &mut builder, city.seed, true);
+        assert!(output.lamps > 0);
+        assert_eq!((output.poles, output.spans), (0, 0));
+        assert!(
+            !builder
+                .build()
+                .meshes
+                .iter()
+                .any(|m| m.material == "wire" && !m.indices.is_empty())
+        );
     }
 
     #[test]

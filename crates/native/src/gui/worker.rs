@@ -14,7 +14,9 @@ pub struct World {
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum FrameMode {
+    Live,
     Preview,
+    Walk,
     Driver,
     Final,
 }
@@ -27,6 +29,7 @@ pub enum Job {
 
 pub enum Event {
     Ready(Arc<World>),
+    Scene(u64, View, Arc<NativeScene>),
     Image(u64, View, bool, image::RgbImage, f32),
     Error(String),
 }
@@ -80,7 +83,7 @@ fn generate_city(profile: usize, seed: u32) -> Result<World> {
 struct Worker {
     world: Option<Arc<World>>,
     network: Option<city_scene::network::Network>,
-    cache: Option<([f32; 3], f32, NativeScene)>,
+    cache: Option<([f32; 3], f32, Arc<NativeScene>)>,
 }
 impl Worker {
     fn execute(&mut self, job: Job) -> Result<Event> {
@@ -92,7 +95,7 @@ impl Worker {
                 view.validate()?;
                 let w = self.world.as_ref().ok_or("No city loaded")?;
                 let start = std::time::Instant::now();
-                if !quality {
+                if mode == FrameMode::Preview {
                     let scale = (840. / view.width as f32)
                         .min(535. / view.height as f32)
                         .min(1.);
@@ -104,7 +107,8 @@ impl Worker {
                 // exported JSON must reproduce the CLI output.
                 if self.cache.as_ref().is_none_or(|(p, r, _)| {
                     *r != view.radius
-                        || (mode != FrameMode::Preview && *p != target)
+                        || (matches!(mode, FrameMode::Walk | FrameMode::Driver | FrameMode::Final)
+                            && *p != target)
                         || (p[0] - target[0]).hypot(p[2] - target[2]) > view.radius * 0.24
                 }) {
                     self.cache = None;
@@ -112,11 +116,18 @@ impl Worker {
                         .network
                         .get_or_insert_with(|| city_scene::scene::derive_city(&w.city));
                     let (scene, _) = district(&w.city, network, &w.path, &view)?;
-                    self.cache = Some((target, view.radius, scene));
+                    self.cache = Some((target, view.radius, Arc::new(scene)));
                 }
                 let scene = &self.cache.as_ref().unwrap().2;
                 if mode == FrameMode::Driver {
                     camera::space_driver(&mut view, &scene.geometry);
+                }
+                if mode == FrameMode::Walk {
+                    camera::space_walker(&mut view, &scene.geometry);
+                }
+                if matches!(mode, FrameMode::Live | FrameMode::Walk | FrameMode::Driver) {
+                    view.target = self.cache.as_ref().unwrap().0;
+                    return Ok(Event::Scene(id, view, scene.clone()));
                 }
                 let img = raster::frame(&scene.geometry, &scene.elevations, &view, !quality);
                 return Ok(Event::Image(

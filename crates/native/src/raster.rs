@@ -117,6 +117,37 @@ fn texel(texture: &city_scene::BakedTexture, uv: V) -> (V, u8) {
     (V::new(c[0] as f32, c[1] as f32, c[2] as f32), c[3])
 }
 
+// Filter sign ink separately. Shop interiors and foliage encode IDs or
+// coverage in their alpha channel and need the original texels.
+fn sign_ink(t: &city_scene::BakedTexture, uv: V) -> V {
+    let dx = t.tile_width_m / t.width as f32;
+    let dy = t.tile_height_m / t.height as f32;
+    let p = uv - V::new(dx, dy, 0.) * 0.5;
+    let fx = (p.x / dx).rem_euclid(1.);
+    let fy = (p.y / dy).rem_euclid(1.);
+    let row = |q: V| texel(t, q).0.lerp(texel(t, q + V::new(dx, 0., 0.)).0, fx);
+    row(p).lerp(row(p + V::new(0., dy, 0.)), fy)
+}
+
+pub(crate) fn texture_key(mat: &str) -> String {
+    let leaf = mat.ends_with("#leaf");
+    let core = mat.ends_with("#mass");
+    if leaf || core {
+        format!("vegetation/leaf/{}", mat.split('/').nth(1).unwrap_or(""))
+    } else {
+        match mat {
+            "asphalt" | "asphalt.cycle" | "asphalt.repair" => "ground/asphalt",
+            "sidewalk" | "block.ground" | "parcel.paving" => "ground/paving",
+            "tactile.guide" => "tactile/guide",
+            "tactile.warn" => "tactile/warn",
+            "marking.crosswalk" => "marking/crosswalk",
+            "marking.dashed-3-5" => "marking/dashed-3-5",
+            "marking.dashed-6-9" => "marking/dashed-6-9",
+            _ => mat,
+        }
+        .to_string()
+    }
+}
 struct Pass<'a> {
     elevations: &'a [Elevation],
     textures: &'a [city_scene::BakedTexture],
@@ -138,21 +169,7 @@ impl Pass<'_> {
             let mat = m.material.as_str();
             let leaf = mat.ends_with("#leaf");
             let core = mat.ends_with("#mass");
-            let texture_name = if leaf || core {
-                format!("vegetation/leaf/{}", mat.split('/').nth(1).unwrap_or(""))
-            } else {
-                match mat {
-                    "asphalt" | "asphalt.cycle" | "asphalt.repair" => "ground/asphalt",
-                    "sidewalk" | "block.ground" | "parcel.paving" => "ground/paving",
-                    "tactile.guide" => "tactile/guide",
-                    "tactile.warn" => "tactile/warn",
-                    "marking.crosswalk" => "marking/crosswalk",
-                    "marking.dashed-3-5" => "marking/dashed-3-5",
-                    "marking.dashed-6-9" => "marking/dashed-6-9",
-                    _ => mat,
-                }
-                .to_string()
-            };
+            let texture_name = texture_key(mat);
             self.current = self.textures.iter().find(|t| t.name == texture_name);
             if (leaf && self.current.is_none())
                 || mat.starts_with("car/far")
@@ -172,8 +189,16 @@ impl Pass<'_> {
             let mut vertices = Vec::with_capacity(m.positions.len() / 3);
             for ins in instances {
                 // Far crowns and secondary rays use the opaque canopy core.
-                let close = self.cam.eye.distance(V::new(ins.x, ins.y, ins.z)) <= 190.;
-                let proxy_only = core && close && self.current.is_some() && self.cam.perspective;
+                let origin = V::new(ins.x, ins.y, ins.z);
+                let close = if self.cam.perspective {
+                    self.cam.eye.distance(origin) <= 190.
+                } else {
+                    (self.cam.eye + self.cam.forward * 1500.).distance(origin) <= 150.
+                };
+                let proxy_only = core && close && self.current.is_some();
+                if proxy_only && rays.is_none() {
+                    continue;
+                }
                 if leaf && !close {
                     continue;
                 }
@@ -195,12 +220,24 @@ impl Pass<'_> {
                     if mat == "cnfacade" {
                         uv.z = m.colors.as_ref().map_or(0., |c| c[i * 4 + 3] as f32);
                     }
-                    if matches!(mat, "furniture/sign.guide" | "furniture/sign.crossing") {
+                    if matches!(
+                        mat,
+                        "furniture/sign.guide"
+                            | "furniture/sign.crossing"
+                            | "furniture/lantern"
+                            | "furniture/lamp.deco"
+                    ) {
                         uv = V::new(p[0], p[1], p[2]);
                     }
                     // Transform authored normals by the inverse transpose. This
                     // preserves continuous paint highlights and rounded leaf clusters.
-                    let shading = if self.cam.perspective && (leaf || mat.starts_with("car/")) {
+                    let shading = if self.cam.perspective
+                        && (leaf
+                            || core
+                            || matches!(mat, "furniture/lantern" | "furniture/lamp.deco")
+                            || mat.ends_with("#bark")
+                            || mat.starts_with("car/"))
+                    {
                         let q = &m.normals[3 * i..3 * i + 3];
                         let x = q[0] / ins.scale_x.max(1e-6);
                         let z = q[2] / ins.scale_z.max(1e-6);
@@ -218,12 +255,15 @@ impl Pass<'_> {
                 for tri in m.indices.as_chunks::<3>().0 {
                     let ids = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
                     let t = ids.map(|i| vertices[i]);
-                    let tint = if let Some(colors) = &m.colors {
+                    let mut tint = if let Some(colors) = &m.colors {
                         let i = ids[0] * 4;
                         V::new(colors[i] as f32, colors[i + 1] as f32, colors[i + 2] as f32) / 255.
                     } else {
                         V::new(ins.tint_r, ins.tint_g, ins.tint_b)
                     };
+                    if (leaf || core) && m.colors.is_some() {
+                        tint = mul(tint, V::new(ins.tint_r, ins.tint_g, ins.tint_b));
+                    }
                     if let Some(scene) = rays.as_deref_mut().filter(|_| mat != "road.wear") {
                         scene.add(t, mat, tint);
                     }
@@ -329,6 +369,15 @@ impl Pass<'_> {
                 if z >= self.depth[idx] && mat != "road.wear" {
                     continue;
                 }
+                if leaf
+                    && self.output.is_none()
+                    && let Some(tex) = self.current
+                {
+                    let uv = t[0].uv * i + t[1].uv * j + t[2].uv * k;
+                    if texel(tex, uv).1 < 128 {
+                        continue;
+                    }
+                }
                 if let Some(image) = &mut self.output {
                     let uv = t[0].uv * i + t[1].uv * j + t[2].uv * k;
                     let p = t[0].p * i + t[1].p * j + t[2].p * k;
@@ -339,7 +388,7 @@ impl Pass<'_> {
                         }
                         continue;
                     }
-                    let normal = if t[0].shading != V::default() {
+                    let mut normal = if t[0].shading != V::default() {
                         let n = (t[0].shading * i + t[1].shading * j + t[2].shading * k)
                             .normalized_or_up();
                         if n.dot(self.cam.eye - p) < 0. { -n } else { n }
@@ -370,15 +419,30 @@ impl Pass<'_> {
                         if leaf {
                             let x = (uv.x - crop.x) * crop.z - 0.5;
                             let y = (uv.y - crop.y) * crop.z - 0.5;
-                            let r = x * x + y * y;
+                            // Break up circular card outlines into small sprays.
+                            let r =
+                                x * x + y * y + 0.12 * (street::noise(uv.x * 8., uv.y * 8.) - 0.5);
                             if alpha < 128
                                 || (r > 0.157 && r > 0.157 + 0.136 * hash(x * 34., y * 34.))
                             {
                                 continue;
                             }
-                            color = mul(sample, tint) * 1.30;
+                            // Filtered green light and varying orientation within a spray.
+                            let fleck = street::noise(uv.x * 37., uv.y * 37.);
+                            color = mul(sample, reflectance(tint) / 255.)
+                                * (0.76
+                                    + 0.24 * fleck
+                                    + 0.39
+                                        * street::noise(p.x * 1.41 + p.y, p.z * 1.41 - p.y * 0.7));
                         } else if mat.starts_with("asphalt") {
-                            color = (sample * 0.56 + color * 0.41) * street::asphalt(p);
+                            let detail = (1. - z / 32.).clamp(0., 1.);
+                            let grit = street::noise(p.x * 90., p.z * 90.) - 0.5;
+                            let slope = street::noise(p.x * 80. + 11., p.z * 80.) - 0.5;
+                            normal = (normal + V::new(grit, 0., slope) * (0.34 * detail))
+                                .normalized_or_up();
+                            color = (sample * 0.38 + V::new(46., 45., 43.))
+                                * street::asphalt(p)
+                                * (1. + detail * grit * 0.31);
                             if mat == "asphalt.repair" {
                                 color = color * 1.28
                             }
@@ -404,8 +468,8 @@ impl Pass<'_> {
                             if alpha < 128 {
                                 continue;
                             }
-                            color = sample;
-                            emission = mul(sample, sample) * (0.26 / (255. * 255.));
+                            color = sign_ink(texture, uv);
+                            emission = mul(color, color) * (0.12 / (255. * 255.));
                         } else if mat.starts_with("marking.") || mat.starts_with("tactile.") {
                             if alpha < 128 {
                                 continue;
@@ -413,6 +477,9 @@ impl Pass<'_> {
                             color = sample;
                         } else {
                             color = color.lerp(sample, 0.8);
+                            if matches!(mat, "sidewalk" | "parcel.paving" | "block.ground") {
+                                color = color * street::paving(p);
+                            }
                         }
                     }
                     let roughness = match mat {
@@ -431,6 +498,7 @@ impl Pass<'_> {
                         emission,
                         roughness,
                         leaf: mat.ends_with("#leaf"),
+                        silk: mat == "furniture/lantern",
                         p,
                         n: normal,
                         color,
@@ -451,18 +519,22 @@ fn hash(x: f32, z: f32) -> f32 {
     let b = (a ^ (a >> 16)).wrapping_mul(0x7feb352d);
     (b ^ (b >> 15)) as f32 / u32::MAX as f32
 }
-fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
+fn reflectance(tint: V) -> V {
+    V::new(tint.x.sqrt(), tint.y.sqrt(), tint.z.sqrt()) * 255.
+}
+pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
     let noise = hash((p.x + p.y) * 19., p.z * 19.);
     let mut glass = false;
     let base = match mat {
-        "cnfacade" | "wall.render" if n.y.abs() < 0.4 => {
-            let q = if mat == "cnfacade" {
-                uv
-            } else {
-                V::new(p.x * n.z - p.z * n.x, p.y / 3.1, 0.)
-            };
+        "wall.render" => V::new(178., 172., 162.),
+        "cnfacade" | "skyline" if n.y.abs() < 0.4 => {
+            let q = uv;
             let seed = hash((p.dot(n) * 0.3).round(), 55.);
-            let u = q.x / (2.45 + 1.55 * seed);
+            let u = if mat == "skyline" {
+                q.x
+            } else {
+                q.x / (2.45 + 1.55 * seed)
+            };
             let v = q.y;
             let a = u.rem_euclid(1.);
             let b = v.rem_euclid(1.);
@@ -511,8 +583,11 @@ fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
             V::new(69., 88., 37.) * (0.35 + 0.66 * t) * (0.55 + 0.55 * p.y.clamp(0., 1.))
         }
         "parcel.green" => V::new(85., 104., 52.) * (0.8 + noise * 0.3),
-        m if m.ends_with("#mass") => V::new(65., 91., 39.) * (0.6 + noise * 0.65),
-        m if m.ends_with("#bark") => street::bark(p),
+        m if m.ends_with("#mass") => {
+            reflectance(tint)
+                * (0.52 + noise * 0.35 + street::noise(p.x * 4. + p.y, p.z * 4.) * 0.46)
+        }
+        m if m.ends_with("#bark") => mul(reflectance(tint), street::bark(p)) / 82.,
         "kerb" | "treepit.edge" | "treepit.planter" => {
             V::new(149., 145., 136.) * (0.78 + 0.30 * noise)
         }
@@ -537,7 +612,13 @@ fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         "furniture/sign.roundabout" | "furniture/gantry.board" => V::new(16., 77., 149.),
         "furniture/sign.glyph" => V::new(226., 223., 211.),
         "furniture/railing" => V::new(153., 159., 157.),
-        "furniture/lantern" => V::new(173., 32., 26.),
+        "furniture/lantern" => street::silk(uv),
+        "furniture/lamp.deco"
+            if (uv.x.abs() - 0.42).abs() < 0.09 && (2.93..3.51).contains(&uv.y) =>
+        {
+            V::new(193., 129., 51.) * (0.89 + 0.11 * (uv.y * 470.).cos())
+        }
+        "furniture/lamp.deco" => V::new(79., 67., 53.),
         "furniture/lamp.globe" => V::new(212., 211., 205.),
         "furniture/bin" => V::new(62., 82., 79.),
         "signal.body" => V::new(55., 59., 56.),
@@ -574,10 +655,10 @@ fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
     };
     (base, glass)
 }
-fn textures() -> &'static [city_scene::BakedTexture] {
+pub(crate) fn textures() -> &'static [city_scene::BakedTexture] {
     static CACHE: std::sync::OnceLock<Vec<city_scene::BakedTexture>> = std::sync::OnceLock::new();
     CACHE.get_or_init(|| {
-        let mut textures = city_scene::leaf_cards::leaf_card_textures(128);
+        let mut textures = city_scene::leaf_cards::leaf_card_textures(256);
         textures.extend(city_scene::leaf_cards::plant_card_textures(128));
         let mut shop = city_scene::facades::cn_shopfront_texture(384);
         shop.tile_height_m = 1.; // Mesh V spans one storey, U stays in metres.
@@ -620,7 +701,7 @@ pub(super) fn frame(
         cam: sun,
         depth: vec![f32::INFINITY; (size * size) as usize],
         current: None,
-        textures: &[],
+        textures: textures(),
         elevations: &[],
         output: None,
     };
@@ -673,7 +754,6 @@ pub(super) fn frame(
     lighting::resolve(
         (!preview).then_some(&scene),
         &surfaces,
-        &depth,
         &shadow,
         &mut img,
         v,

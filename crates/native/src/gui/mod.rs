@@ -1,5 +1,6 @@
 //! Native viewport for the same world files and render pipeline as the CLI.
 mod camera;
+mod live;
 mod worker;
 use super::*;
 use eframe::egui::{self, Align, Color32 as C, Frame, RichText as Text, Stroke, Ui, vec2};
@@ -49,6 +50,9 @@ struct Studio {
     events: Receiver<Event>,
     world: Option<Arc<World>>,
     view: View,
+    live: live::Live,
+    fallback: bool,
+    scene: Option<(View, Arc<city_scene::scene::NativeScene>)>,
     texture: Option<egui::TextureHandle>,
     last: Option<(View, image::RgbImage)>,
     id: u64,
@@ -113,6 +117,9 @@ impl Studio {
                 radius: 180.,
                 fov: 54.,
             },
+            live: Default::default(),
+            fallback: false,
+            scene: None,
             texture: None,
             last: None,
             id: 0,
@@ -163,6 +170,24 @@ impl Studio {
     fn request(&mut self, mode: FrameMode) {
         self.id += 1;
         self.last = None;
+        let mode = if self.fallback && mode == FrameMode::Live {
+            FrameMode::Preview
+        } else {
+            mode
+        };
+        if mode == FrameMode::Live {
+            self.texture = None;
+            self.quality = false;
+            if let Some((a, _)) = &self.scene
+                && a.radius == self.view.radius
+                && (a.target[0] - self.view.target[0]).hypot(a.target[2] - self.view.target[2])
+                    <= a.radius * 0.24
+            {
+                self.pending = None;
+                self.status = "OpenGL".into();
+                return;
+            }
+        }
         let job = Job::Frame(self.id, self.view, mode);
         if self.busy {
             self.pending = Some(job);
@@ -182,26 +207,49 @@ impl Studio {
                     self.mode = 3;
                     self.world = Some(w);
                     self.texture = None;
-                    self.request(FrameMode::Preview);
+                    self.scene = None;
+                    self.request(FrameMode::Live);
+                }
+                Event::Scene(id, v, scene) => {
+                    if id == self.id
+                        || self.scene.is_none()
+                        || matches!(self.pending, Some(Job::Frame(_, _, FrameMode::Live)))
+                    {
+                        self.scene = Some((v, scene));
+                        self.texture = None;
+                        if id == self.id {
+                            self.view.eye = v.eye;
+                        }
+                        self.status = "OpenGL".into();
+                    }
+                    if let Some(job) = self.pending.take() {
+                        self.start(job)
+                    } else if self.fallback {
+                        self.request(FrameMode::Preview)
+                    }
                 }
                 Event::Image(id, v, hq, img, sec) => {
+                    if id != self.id {
+                        if let Some(job) = self.pending.take() {
+                            self.start(job)
+                        }
+                        continue;
+                    }
                     let frame = egui::ColorImage::from_rgb(
                         [img.width() as usize, img.height() as usize],
                         img.as_raw(),
                     );
                     self.texture =
                         Some(ctx.load_texture("frame", frame, egui::TextureOptions::LINEAR));
-                    if id == self.id {
-                        self.view.eye = v.eye;
-                        self.status = format!(
-                            "{}    {} × {}    {:.2} s",
-                            if hq { "全局光照" } else { "快速取景" },
-                            v.width,
-                            v.height,
-                            sec
-                        );
-                        self.last = Some((v, img));
-                    }
+                    self.view.eye = v.eye;
+                    self.status = format!(
+                        "{}    {} × {}    {:.2} s",
+                        if hq { "全局光照" } else { "快速取景" },
+                        v.width,
+                        v.height,
+                        sec
+                    );
+                    self.last = Some((v, img));
                     if let Some(job) = self.pending.take() {
                         self.start(job)
                     }
@@ -232,10 +280,12 @@ impl Studio {
         if let Some(world) = &self.world {
             if camera::locate(&world.city, &mut self.view, p, mode) {
                 self.mode = mode;
-                self.request(if mode == 1 {
+                self.request(if mode == 0 {
+                    FrameMode::Walk
+                } else if mode == 1 {
                     FrameMode::Driver
                 } else {
-                    FrameMode::Preview
+                    FrameMode::Live
                 });
             } else {
                 self.status = "附近没有可定位道路".into()
@@ -334,7 +384,7 @@ impl Studio {
                 if ui.link("重置").clicked() {
                     self.view = start;
                     self.mode = 3;
-                    self.request(FrameMode::Preview);
+                    self.request(FrameMode::Live);
                 }
             });
         });
@@ -370,7 +420,7 @@ impl Studio {
             v.sun = [az.to_radians().sin() * c, s, az.to_radians().cos() * c];
         }
         if dirty {
-            self.request(FrameMode::Preview);
+            self.request(FrameMode::Live);
         }
         ui.add_space(4.);
         ui.separator();
@@ -404,38 +454,44 @@ impl Studio {
     }
     fn viewport(&mut self, ui: &mut Ui) {
         let rect = ui.available_rect_before_wrap();
-        if let Some(tex) = &self.texture {
-            let size = tex.size_vec2();
+        if self.texture.is_some() || self.scene.is_some() && !self.fallback {
+            let size = self.texture.as_ref().map_or(
+                vec2(self.view.width as f32, self.view.height as f32),
+                |tex| tex.size_vec2(),
+            );
             let scale = (rect.width() / size.x).min(rect.height() / size.y);
             let area = egui::Rect::from_center_size(rect.center(), size * scale);
             let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1., 1.));
-            ui.painter().image(tex.id(), area, uv, C::WHITE);
             let response = ui.allocate_rect(area, egui::Sense::drag());
-            if self.dialog
-                || self.loading
-                || self.quality && self.busy
-                || ui.ctx().wants_keyboard_input()
+            if !self.dialog
+                && !self.loading
+                && !(self.quality && self.busy)
+                && !ui.ctx().wants_keyboard_input()
             {
-                return;
-            }
-            let mut m = [0.; 3];
-            let mut zoom = 0.;
-            ui.input(|i| {
-                use egui::Key::*;
-                let key = |k| i.key_down(k) as i32 as f32;
-                let speed = if i.modifiers.shift { 26. } else { 5.5 };
-                m = [key(W) - key(S), key(D) - key(A), key(E) - key(Q)]
-                    .map(|n| n * i.stable_dt.min(0.06) * speed);
-                if response.hovered() {
-                    zoom = i.smooth_scroll_delta.y
+                let mut m = [0.; 3];
+                let mut zoom = 0.;
+                ui.input(|i| {
+                    use egui::Key::*;
+                    let key = |k| i.key_down(k) as i32 as f32;
+                    let speed = if i.modifiers.shift { 26. } else { 5.5 };
+                    m = [key(W) - key(S), key(D) - key(A), key(E) - key(Q)]
+                        .map(|n| n * i.stable_dt.min(0.06) * speed);
+                    if response.hovered() {
+                        zoom = i.smooth_scroll_delta.y
+                    }
+                });
+                let delta = response.drag_delta();
+                if zoom != 0. || delta != egui::Vec2::ZERO || m != [0.; 3] {
+                    self.view.fov = (self.view.fov - zoom * 0.05).clamp(25., 95.);
+                    camera::adjust(&mut self.view, delta, m);
+                    self.request(FrameMode::Live);
+                    ui.ctx().request_repaint();
                 }
-            });
-            let delta = response.drag_delta();
-            if zoom != 0. || delta != egui::Vec2::ZERO || m != [0.; 3] {
-                self.view.fov = (self.view.fov - zoom * 0.05).clamp(25., 95.);
-                camera::adjust(&mut self.view, delta, m);
-                self.request(FrameMode::Preview);
-                ui.ctx().request_repaint();
+            }
+            if let Some(tex) = &self.texture {
+                ui.painter().image(tex.id(), area, uv, C::WHITE);
+            } else if let Some((_, scene)) = &self.scene {
+                self.live.paint(ui, area, scene.clone(), self.view)
             }
         } else if self.busy {
             ui.centered_and_justified(|ui| {
@@ -496,8 +552,19 @@ impl Studio {
 }
 
 impl eframe::App for Studio {
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let Some(g) = gl {
+            self.live.destroy(g)
+        }
+    }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll(ctx);
+        let failure = self.live.error.lock().unwrap().take();
+        if let Some(msg) = failure {
+            eprintln!("OpenGL preview failed: {msg}");
+            self.fallback = true;
+            self.request(FrameMode::Preview);
+        }
         if !self.busy
             && let Some(file) =
                 ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()))
@@ -539,6 +606,25 @@ impl eframe::App for Studio {
                     ui.label(Text::new("Terrain Lab").strong().size(20.));
                     ui.label(Text::new("  /   原生城市工作台").color(MUTED).size(15.));
                     ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
+                        if self.world.is_some()
+                            && !self.fallback
+                            && ui
+                                .add_enabled(
+                                    !self.busy,
+                                    egui::Button::new(if self.texture.is_some() {
+                                        "OpenGL"
+                                    } else {
+                                        "快速取景"
+                                    }),
+                                )
+                                .clicked()
+                        {
+                            self.request(if self.texture.is_some() {
+                                FrameMode::Live
+                            } else {
+                                FrameMode::Preview
+                            });
+                        }
                         if ui
                             .add_enabled(
                                 self.last.is_some() && !self.busy,
@@ -583,9 +669,17 @@ impl eframe::App for Studio {
                     if let Some(w) = &self.world {
                         ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
                             ui.label(
-                                Text::new(format!("CITY  {}     CPU", w.city.seed))
-                                    .monospace()
-                                    .color(MUTED),
+                                Text::new(format!(
+                                    "CITY  {}     {}",
+                                    w.city.seed,
+                                    if self.texture.is_some() || self.fallback {
+                                        "CPU"
+                                    } else {
+                                        "OpenGL"
+                                    }
+                                ))
+                                .monospace()
+                                .color(MUTED),
                             )
                             .on_hover_text(w.path.display().to_string());
                         });
@@ -611,6 +705,8 @@ impl eframe::App for Studio {
                         ui.label(
                             Text::new(if self.quality {
                                 "全局光照"
+                            } else if self.texture.is_none() && !self.fallback {
+                                "OpenGL"
                             } else {
                                 "快速取景"
                             })

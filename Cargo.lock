@@ -4748,10 +4748,12 @@ dependencies = [
 name = "terrain-lab"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "city-scene",
  "eframe",
  "image",
  "infrastructure",
+ "khronos-egl",
  "rayon",
  "serde",
  "serde_json",

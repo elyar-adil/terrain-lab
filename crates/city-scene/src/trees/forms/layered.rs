@@ -3,13 +3,10 @@
 
 use super::Architecture;
 
-/// A cone with convex sides: widest at the foot, holding its width low down
-/// and tapering in a bulge rather than on a straight line. That convexity is
-/// the difference between a cedar's tiers and a metasequoia's straight taper
-/// — measured, not asserted: the two profiles differ by more than a quarter
-/// of the crown's reach in every height band.
+/// Long lower boughs, then progressively shorter tiers towards the tip.
+/// The upper leader is narrower than a broadleaf crown.
 pub(super) fn profile(t: f32) -> f32 {
-    (1.0 - 0.97 * t * t).max(0.05).powf(0.72)
+    (1.0 - 0.97 * t * t).powf(1.35).max(0.05)
 }
 
 pub(super) fn architecture() -> Architecture {

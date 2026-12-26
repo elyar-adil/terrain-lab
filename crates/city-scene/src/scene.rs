@@ -389,7 +389,10 @@ fn build_scene(
     trees::build_prototypes(&prototypes, &mut builder);
     trees::build_shrub_prototype(&mut builder);
     trees::build_tuft_prototype(&mut builder);
-    furniture::build_prototypes(&mut builder, city.seed as u64);
+    furniture::build_street_prototypes(
+        &mut builder,
+        (budget.vehicles > 0 || raw.is_none()).then_some(city.seed as u64),
+    );
     // Everything from here to the buildings is drawn from the streets, and is
     // what a tile crops to its square.
     let street_mark = builder.mark();
@@ -406,7 +409,7 @@ fn build_scene(
         signs,
         shelters,
         spans,
-    } = furniture::place(&network, &mut builder, city.seed);
+    } = furniture::place_distribution(&network, &mut builder, city.seed, raw.is_some());
     let shrubs = trees::plant_median_shrubs(&network, &mut builder, city.seed);
     let rail = crate::rail::build(city, &network, &mut builder);
     // No parked cars until a car is modelled well enough to stand beside the
@@ -514,7 +517,27 @@ fn build_scene(
         }
     }
 
-    let geometry = builder.build();
+    let mut geometry = builder.build();
+    if raw.is_some() {
+        // Vary crown exposure across branch groups. Apply the same
+        // continuous displacement to limbs, foliage and their distant proxy.
+        for mesh in &mut geometry.meshes {
+            if !mesh.material.starts_with("tree/") {
+                continue;
+            }
+            for p in mesh.positions.chunks_exact_mut(3) {
+                let [x, y, z] = [p[0], p[1], p[2]];
+                let weight = ((y - 0.28) * 3.).clamp(0., 1.) * (x.hypot(z) * 6.).min(1.);
+                let lobe = (x * 13. + y * 4.).sin() * (z * 11. - y * 6.).cos();
+                let scale = 1. - weight * (0.095 + 0.093 * lobe);
+                p[0] *= scale;
+                p[2] *= scale;
+                p[1] += weight * 0.042 * lobe;
+            }
+        }
+        fit_trees(&mut geometry, city);
+        raise_roadside_crowns(&mut geometry, &network);
+    }
     let vertices = geometry
         .meshes
         .iter()
@@ -529,14 +552,20 @@ fn build_scene(
     let traffic = traffic::simulate(&network, signals.clone(), city.seed, budget.vehicles);
     let traffic_state = match &traffic {
         Some(sim) => traffic::initial_state(sim),
-        None => TrafficState::default(),
+        None => TrafficState {
+            aspects: signals
+                .iter()
+                .map(|s| traffic::aspect_at(0., s.axis))
+                .collect(),
+            ..Default::default()
+        },
     };
     let vehicles = traffic.as_ref().map(|sim| sim.agent_count()).unwrap_or(0);
     // The vehicles on the carriageway, where the first instant of the
     // simulation left them (queued at the lights, spaced down the lanes), as
     // cars like the parked ones: the same designs, the same two levels of
     // detail. A tile draws the ones standing on it.
-    let mut geometry = geometry;
+
     for pose in &traffic_state.agents {
         let here = crop.is_none_or(|(min, max)| {
             pose.x >= min[0] && pose.x < max[0] && pose.z >= min[1] && pose.z < max[1]
@@ -747,6 +776,159 @@ fn drop_inside_buildings(
     })
 }
 
+/// Trees over a carriageway are trained on a longer clear stem. Apply
+/// one continuous height mapping to wood, foliage and shadow proxies, so
+/// every fork stays attached. Leave park trees and low plants unchanged.
+fn raise_roadside_crowns(geometry: &mut SceneGeometry, network: &Network) {
+    use crate::audit::geom::{RoadIndex, at_grade};
+    use crate::math::Vec2;
+    use crate::mesh::InstanceGroup;
+    let index = RoadIndex::new(network);
+    let mut added = vec![];
+    let mut variants = vec![];
+    for group in &mut geometry.instances {
+        if !group.key.starts_with("tree/") {
+            continue;
+        }
+        let matches = |m: &&crate::mesh::MeshGroup| m.instance_of.as_ref() == Some(&group.key);
+        let Some(leaves) = geometry
+            .meshes
+            .iter()
+            .filter(matches)
+            .find(|m| m.material.ends_with("#leaf"))
+        else {
+            continue;
+        };
+        let mut foot = 1.0_f32;
+        let mut radius = 0.0_f32;
+        for p in leaves.positions.chunks_exact(3) {
+            foot = foot.min(p[1]);
+            radius = radius.max(p[0].hypot(p[2]));
+        }
+        if foot >= 0.45 {
+            continue;
+        }
+        let mut nearby = vec![];
+        group.instances.retain(|tree| {
+            if tree.scale_y < 5.5 || tree.scale_y * foot >= 4.5 {
+                return true;
+            }
+            let reach = tree.scale_x.max(tree.scale_z) * radius;
+            let roadside = index
+                .near(Vec2::new(tree.x, tree.z), reach + 24.)
+                .iter()
+                .any(|hit| {
+                    let road = &network.roads[hit.road];
+                    at_grade(hit.y) && hit.distance <= network::kerb_half(&road.section) + reach
+                });
+            if roadside {
+                nearby.push(*tree);
+            }
+            !roadside
+        });
+        if nearby.is_empty() {
+            continue;
+        }
+        let key = format!("{}/pruned", group.key);
+        let shortest = nearby
+            .iter()
+            .map(|t| t.scale_y)
+            .fold(f32::INFINITY, f32::min);
+        let pivot = foot.clamp(0.07, 0.45);
+        let target = (4.6 / shortest).clamp(pivot, 0.58);
+        for m in geometry.meshes.iter().filter(matches) {
+            let mut copy = m.clone();
+            copy.instance_of = Some(key.clone());
+            for (p, n) in copy
+                .positions
+                .chunks_exact_mut(3)
+                .zip(copy.normals.chunks_exact_mut(3))
+            {
+                let factor = if p[1] < pivot {
+                    target / pivot
+                } else {
+                    (1. - target) / (1. - pivot)
+                };
+                p[1] = target + (p[1] - pivot) * factor;
+                n[1] /= factor;
+                let len = n[0].hypot(n[1]).hypot(n[2]).max(1e-6);
+                for x in n {
+                    *x /= len
+                }
+            }
+            variants.push(copy);
+        }
+        added.push(InstanceGroup {
+            key,
+            instances: nearby,
+        });
+    }
+    geometry.instances.extend(added);
+    geometry.meshes.extend(variants);
+}
+
+/// Fit the measured envelope of each instanced tree to the available
+/// space. Retain the planting point and the pit. A narrow site gets a
+/// younger tree, with a slightly narrower crown, using the same prototype.
+fn fit_trees(geometry: &mut SceneGeometry, city: &ModernCity) {
+    use crate::audit::geom::{Grid, bounds, distance_to_ring};
+    use crate::math::Vec2;
+    use std::collections::HashMap;
+    let mut grid = Grid::new(32.);
+    let mut rings = vec![];
+    for building in &city.buildings {
+        if building.footprint.len() < 3 {
+            continue;
+        }
+        let ring: Vec<_> = building
+            .footprint
+            .iter()
+            .map(|p| {
+                let [x, z] = city.frame.to_local(*p);
+                Vec2::new(x, z)
+            })
+            .collect();
+        let (lo, hi) = bounds(&ring);
+        grid.insert(rings.len() as u32, lo, hi);
+        rings.push(ring);
+    }
+    let mut radii: HashMap<&str, f32> = HashMap::new();
+    for mesh in &geometry.meshes {
+        if let Some(key) = mesh
+            .instance_of
+            .as_deref()
+            .filter(|k| k.starts_with("tree/"))
+        {
+            let radius = radii.entry(key).or_default();
+            for xyz in mesh.positions.chunks_exact(3) {
+                *radius = radius.max(xyz[0].hypot(xyz[2]));
+            }
+        }
+    }
+    for group in &mut geometry.instances {
+        let Some(&radius) = radii.get(group.key.as_str()) else {
+            continue;
+        };
+        for tree in &mut group.instances {
+            let r = radius * tree.scale_x.max(tree.scale_z);
+            if r <= 0. {
+                continue;
+            }
+            let p = Vec2::new(tree.x, tree.z);
+            let pad = Vec2::new(r + 0.4, r + 0.4);
+            let mut space = r;
+            for i in grid.query(p - pad, p + pad) {
+                let d = distance_to_ring(p, &rings[i as usize]);
+                space = space.min((d - 0.35).max(d * 0.85));
+            }
+            let scale = (space / r).max(0.001);
+            tree.scale_x *= scale;
+            tree.scale_z *= scale;
+            tree.scale_y *= scale.powf(0.72);
+        }
+    }
+}
+
 /// A tiny deterministic jitter source for callers that want to vary the scene
 /// without regenerating the city.
 pub fn scene_variant(seed: u32) -> u32 {
@@ -915,6 +1097,40 @@ mod tests {
             block_size_metres: 110.0,
             ..ModernChinaSpec::default()
         })
+    }
+
+    #[test]
+    fn tree_clearance_preserves_the_pit_and_clears_the_wall() {
+        use crate::math::Vec3;
+        use crate::mesh::{Instance, InstanceGroup};
+        let mut city = city();
+        city.buildings.truncate(1);
+        city.buildings[0].footprint = [(2., -4.), (8., -4.), (8., 4.), (2., 4.)]
+            .map(|(x, z)| city.frame.to_world(x, z))
+            .to_vec();
+        let mut b = MeshBuilder::new();
+        b.quad(
+            "tree/oak/0#leaf",
+            Vec3::new(-0.4, 0.5, 0.),
+            Vec3::new(0.4, 0.5, 0.),
+            Vec3::new(0.4, 0.7, 0.),
+            Vec3::new(-0.4, 0.7, 0.),
+            None,
+        );
+        b.bind("tree/oak/0#leaf", "tree/oak/0");
+        let mut g = b.build();
+        g.instances = vec![InstanceGroup {
+            key: "tree/oak/0".into(),
+            instances: vec![
+                Instance::new(0., 0., 0., 0., 10., [1.; 3]),
+                Instance::new(-20., 0., 0., 0., 10., [1.; 3]),
+            ],
+        }];
+        fit_trees(&mut g, &city);
+        let trees = &g.instances[0].instances;
+        assert_eq!(trees[0].x, 0.);
+        assert!((1.5..2.).contains(&(0.4 * trees[0].scale_x)));
+        assert_eq!(trees[1].scale_x, 10.);
     }
 
     #[test]

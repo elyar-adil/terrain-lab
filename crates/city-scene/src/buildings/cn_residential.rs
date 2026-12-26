@@ -369,19 +369,15 @@ pub(crate) fn shell(
             row = rows[2];
         }
         let map = if elevation.side == Side::Gable {
-            // Unstretched and centred on the gable's window, so a short end
-            // wall shows one window in its middle rather than a cut one.
-            let centre_u = elevation
-                .spans
-                .iter()
-                .find(|span| matches!(span.part, Part::Window { .. }))
-                .map_or(elevation.width * 0.5, |span| (span.x0 + span.x1) * 0.5);
+            // Fit complete bays on long end walls. Centring on just the first
+            // opening cropped the other windows and wrapped them at corners.
+            let repeats = (length / elevation.width).round().max(1.);
             WallMap {
                 a,
                 along,
                 out,
-                u0: centre_u - length * 0.5,
-                u_per_m: 1.0,
+                u0: 0.,
+                u_per_m: repeats * elevation.width / length,
                 units: 0,
                 storey_m: storey,
             }

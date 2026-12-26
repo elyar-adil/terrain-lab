@@ -470,7 +470,13 @@ fn plant_with(
         if keep < 1.0 && rng.unit() > keep {
             return;
         }
-        let key = pick(list, rng);
+        // A free-growing banyan sends prop roots several metres from its
+        // trunk. Reserve it for open soil. Use the same climate's camphor
+        // in confined tree pits, without drawing a second random number.
+        let key = match (role, pick(list, rng)) {
+            (TreeRole::Street | TreeRole::Median | TreeRole::Island, "rong-shu") => "xiang-zhang",
+            (_, key) => key,
+        };
         let Some(species) = by_key(key) else {
             return;
         };
@@ -492,10 +498,11 @@ fn plant_with(
         let jitter = (low + rng.unit() * (high - low)) * env.size;
         // A median strip cannot support the avenue's full-size canopy.
         // Keep the same species mix and random stream, but use younger stock.
-        let jitter = if role == TreeRole::Median {
-            jitter.min(8.5 / prototype.height)
-        } else {
-            jitter
+        let jitter = match role {
+            TreeRole::Median => jitter.min(8.5 / prototype.height),
+            // Allow for the buttress flare inside a 1.25 m pit.
+            TreeRole::Street => jitter.min(0.23 / prototype.trunk.max(0.001)),
+            _ => jitter,
         };
         // Per-tree variation, and only downwards: an instance tint above 1.0
         // clips in the payload's `u8` tint and the tree is brighter than the
