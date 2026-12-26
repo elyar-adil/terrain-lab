@@ -140,14 +140,12 @@ fn district(
         return Err("empty district".into());
     }
     let roads = network.near([x - r, z - r], [x + r, z + r], 10.);
-    let (mut raw, stats) = native_scene(
-        &local,
-        roads,
-        SceneBudget {
-            vehicles: 0,
-            ..Default::default()
-        },
-    );
+    // Keep the scene budget's traffic default.  The city generator already
+    // routes vehicles over the same lane and connector graph used for paint,
+    // signals and stop lines.  Disabling the fleet here made the native
+    // renderer show an implausibly empty city even though the traffic solver
+    // and vehicle geometry were present and validated.
+    let (mut raw, stats) = native_scene(&local, roads, SceneBudget::default());
     context::surround(
         city,
         &local,
