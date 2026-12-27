@@ -12,7 +12,6 @@ use std::collections::HashMap;
 
 use urban::{
     CityFrameInfo, HdRoad, JunctionKind, ModernRoadClass, RoadCrossSection, SdNode, SdRoad,
-    cross_section,
 };
 
 use crate::math::{Path, Vec2, Vec3, cubic_points};
@@ -425,8 +424,7 @@ impl Network {
 /// traffic and the curb lane is the one that carries the non-motorized lane and
 /// the kerbside stop, so a swap paints a left-turn arrow in the kerb lane and
 /// draws the waiting box in the wrong place.
-fn lane_use_for(class: ModernRoadClass, index: u8) -> (LaneUse, Vec<Movement>) {
-    let count = cross_section(class).motor_lanes_per_direction;
+fn lane_use_for(count: u8, index: u8) -> (LaneUse, Vec<Movement>) {
     let outermost = count.saturating_sub(1);
     match (count, index) {
         // Three lanes or more: the median lane is the protected left.
@@ -538,7 +536,7 @@ pub fn derive(
     let layer_of: HashMap<u32, i8> = hd_roads.iter().map(|road| (road.id, road.layer)).collect();
     let ramp_ids: std::collections::HashSet<u32> = hd_roads
         .iter()
-        .filter(|road| road.oneway)
+        .filter(|road| road.oneway && road.class == ModernRoadClass::Expressway)
         .map(|road| road.id)
         .collect();
     let control: Vec<Control> = incidence
@@ -954,7 +952,7 @@ pub fn derive(
         // A crossing for people at every junction of streets with footways,
         // except across a major street whose median runs unbroken past a
         // right-in, right-out side street: no one is meant to cross there.
-        let footways = hd.layer == 0 && !hd.oneway && section.sidewalk_metres >= 1.0;
+        let footways = hd.layer == 0 && section.sidewalk_metres >= 1.0;
         let walked = |node: usize| {
             footways && !air[node] && incidence[node].len() > 2 && {
                 let c = control[node];
@@ -996,6 +994,17 @@ pub fn derive(
                 MAX_GRADE * 100.0
             ));
         }
+        // Longitudinal paint ends behind the stop bar. A deeper crossing
+        // pushes that bar back, including on an off-ramp terminal.
+        let setback = |controlled: bool, walked: bool| {
+            if controlled {
+                spec.stop_line_at(hd.class) + spec.stop_line_width * 0.5
+            } else if walked {
+                spec.crosswalk_centre(hd.class) + spec.crosswalk_depth(hd.class) * 0.5 + 0.4
+            } else {
+                0.5
+            }
+        };
         let id = hd.id;
         network.roads.push(Road {
             id,
@@ -1017,15 +1026,8 @@ pub fn derive(
             crossing_end,
             walk_start,
             walk_end,
-            // Seven metres of clear approach at a crossing: the 4 m crossing plus
-            // the stop line and its clearance, which is exactly the ground the
-            // crossing and the queue own.  A bend gets half a metre.
-            marking_start: if crossing_start || walk_start {
-                7.0
-            } else {
-                0.5
-            },
-            marking_end: if crossing_end || walk_end { 7.0 } else { 0.5 },
+            marking_start: setback(crossing_start, walk_start),
+            marking_end: setback(crossing_end, walk_end),
             lane_ids: Vec::new(),
             widen: [
                 widen.get(&(id, true)).copied().unwrap_or_default(),
@@ -1044,9 +1046,9 @@ pub fn derive(
             let road = &network.roads[road_index];
             (road.id, road.section, road.from_node, road.to_node)
         };
-        let class = network.roads[road_index].class;
-        let carriageway = network.roads[road_index].carriageway.clone();
-        let length = carriageway.length();
+        let surface = crate::street::Carriageway::for_road(&network.roads[road_index], &spec);
+        let length = surface.length;
+        let stations = surface.stations(0.0, length, 10.0);
         let count = section.motor_lanes_per_direction;
         let oneway = network.roads[road_index].oneway;
         let mut ids = Vec::with_capacity((count as usize + 1) * 2);
@@ -1067,26 +1069,19 @@ pub fn derive(
                 } else {
                     section.lane_offset(direction, count - 1 - index)
                 };
-                // A lane path starts and ends exactly at the kerb face of the
-                // junction box, so its arc length is the distance a vehicle
-                // really travels between two decision points.
-                // On the deck's own surface, so a lane on a viaduct is driven
-                // at the viaduct's height and a ramp's lane falls with it.
-                let steps = ((length / 10.0).ceil() as usize).max(1);
-                let mut points: Vec<Vec3> = Vec::with_capacity(steps + 1);
-                for step in 0..=steps {
-                    let station = length * step as f32 / steps as f32;
-                    let (at, tangent) = carriageway.sample(station);
-                    let side = tangent.left_normal() * offset;
-                    points.push(Vec3::new(at.x + side.x, at.y, at.z + side.y));
-                }
+                // Sample the same mitred bends, deck grades and crown as the
+                // asphalt. Vehicle poses are measured at the tyre contact plane.
+                let mut points: Vec<_> = stations
+                    .iter()
+                    .map(|&station| surface.point(station, offset, 0.0))
+                    .collect();
                 if direction < 0 {
                     // Right-hand traffic: the `+1` carriageway runs forward along
                     // the centreline, the `-1` one runs back.
                     points.reverse();
                 }
                 let path = Path::new(points);
-                let (use_kind, _) = lane_use_for(class, index);
+                let (use_kind, _) = lane_use_for(count, index);
                 let id = format!(
                     "road/{road_id}/lane/{}/{index}",
                     if direction > 0 { "f" } else { "b" }
@@ -1119,15 +1114,11 @@ pub fn derive(
                 let curb = section.lane_offset(direction, 0).abs();
                 let full = section.half_carriageway() + arriving.width * 0.5;
                 let road = &network.roads[road_index];
-                let steps = ((length / 2.0).ceil() as usize).max(1);
-                let mut points: Vec<Vec3> = Vec::with_capacity(steps + 1);
-                for step in 0..=steps {
-                    let station = length * step as f32 / steps as f32;
+                let mut points: Vec<Vec3> = Vec::with_capacity(stations.len());
+                for &station in &stations {
                     let share = road.widening(station, f32::from(direction)) / arriving.width;
                     let offset = f32::from(direction) * (curb + (full - curb) * share);
-                    let (at, tangent) = carriageway.sample(station);
-                    let side = tangent.left_normal() * offset;
-                    points.push(Vec3::new(at.x + side.x, at.y, at.z + side.y));
+                    points.push(surface.point_at_lateral(station, offset, 0.0));
                 }
                 if direction < 0 {
                     points.reverse();
@@ -1156,20 +1147,10 @@ pub fn derive(
             }
             if let Some(offset) = section.bike_offset(direction) {
                 // Out with the kerb where an approach widening moves it.
-                let road = &network.roads[road_index];
-                let steps = if widen.iter().any(|w| w.is_some()) {
-                    ((length / 4.0).ceil() as usize).max(4)
-                } else {
-                    4
-                };
-                let mut points = Vec::with_capacity(steps + 1);
-                for step in 0..=steps {
-                    let station = length * step as f32 / steps as f32;
-                    let position = carriageway.plan_at(station);
-                    let tangent = carriageway.tangent_at(station);
-                    let shifted = offset + offset.signum() * road.widening(station, offset);
-                    points.push(position + tangent.left_normal() * shifted);
-                }
+                let mut points: Vec<_> = stations
+                    .iter()
+                    .map(|&station| surface.point(station, offset, 0.0))
+                    .collect();
                 if direction < 0 {
                     points.reverse();
                 }
@@ -1186,7 +1167,7 @@ pub fn derive(
                     width: section.bike_lane_width,
                     offset,
                     use_kind: LaneUse::Bike,
-                    path: Path::flat(points),
+                    path: Path::new(points),
                     from_node: if direction > 0 { from_node } else { to_node },
                     to_node: if direction > 0 { to_node } else { from_node },
                     allowed: vec![Movement::Straight],
@@ -1206,14 +1187,18 @@ pub fn derive(
             continue;
         }
         if incidence[node_index].len() == 1 {
-            dead_end_turns(&mut network, node);
+            if !network.road(incidence[node_index][0]).is_some_and(Road::is_motorway) {
+                dead_end_turns(&mut network,node);
+            }
             continue;
         }
         let incoming: Vec<usize> = network
             .lanes
             .iter()
             .enumerate()
-            .filter(|(_, lane)| lane.to_node == node)
+            .filter(|(_, lane)| {
+                lane.to_node == node && !matches!(lane.use_kind, LaneUse::Bike | LaneUse::Shoulder)
+            })
             .map(|(index, _)| index)
             .collect();
         if incoming.is_empty() {
@@ -1302,10 +1287,8 @@ pub fn derive(
             // that cannot go straight, on a road whose curb lane is the through
             // lane for most of its length.
             //
-            // A protected left bay needs three lanes or more (`leftTurnCapacity`),
-            // and this network has no channelised right-turn bay, so
-            // `dedicated_right` is always zero and the curb lane doubles as the
-            // right-turn lane, which is what an undivided Chinese street does.
+            // A protected left bay needs three lanes or more. The kerb
+            // lane shares through traffic unless there is a widened bay.
             let dedicated_left = if available.contains(&Movement::Left) && inbound_on_road >= 3 {
                 1_usize
             } else {
@@ -1339,13 +1322,21 @@ pub fn derive(
                 if !allowed_set.contains(&first.1) {
                     continue;
                 }
-                // A right turn always feeds the curb-most exit lane; every other
-                // movement mirrors the entry index, so a left turn from the
-                // median lane lands in the exit road's median lane — which is
-                // the one capable of turning left again, and is the only
-                // assignment that makes two consecutive left turns legal.
+                // Match right turns counting from the kerb, left and through
+                // from the median. Parallel turns at a T must not converge on
+                // the same exit lane when the receiving road has room.
+                // A queue lane at the next junction shares the kerb lane
+                // here, so do not count it as a second physical exit.
                 let target_index = if first.1 == Movement::Right {
-                    choices.len() - 1
+                    let from_kerb = inbound_on_road - 1 - lane.index as usize;
+                    if from_kerb == 0 {
+                        choices.len() - 1
+                    } else {
+                        let physical = network.road(target_road).map_or(choices.len(), |r| {
+                            usize::from(r.section.motor_lanes_per_direction).min(choices.len())
+                        });
+                        physical.saturating_sub(1 + from_kerb)
+                    }
                 } else {
                     (lane.index as usize).min(choices.len() - 1)
                 };
@@ -1438,26 +1429,16 @@ pub fn derive(
 
     // Fill in each lane's allowed movement set from the connectors that leave
     // it, so arrows, the signal programme and traffic all read one answer.
-    for index in 0..network.lanes.len() {
-        if network.lanes[index].use_kind != LaneUse::Through
-            && network.lanes[index].use_kind != LaneUse::LeftTurn
-            && network.lanes[index].use_kind != LaneUse::RightTurn
-        {
-            continue;
-        }
-        let mut movements: Vec<Movement> = network
-            .connectors
-            .iter()
-            .filter(|c| c.from_lane == network.lanes[index].id)
-            .map(|c| c.movement)
-            .collect();
-        movements.sort();
-        movements.dedup();
-        network.lanes[index].allowed = movements;
-    }
-
     for (id, lane) in network.lanes.iter().enumerate() {
         network.lane_by_id.insert(lane.id.clone(), id);
+    }
+    for connector in &network.connectors {
+        let index = network.lane_by_id[&connector.from_lane];
+        network.lanes[index].allowed.push(connector.movement);
+    }
+    for lane in &mut network.lanes {
+        lane.allowed.sort_unstable();
+        lane.allowed.dedup();
     }
 
     // --- junctions -----------------------------------------------------------
@@ -2098,7 +2079,13 @@ fn plan_roundabouts(
             .filter_map(|id| hd_by_id.get(id))
             .map(|road| kerb_half(&road.cross_section()))
             .fold(0.0_f32, f32::max);
-        out.insert(index, RoundaboutSize::for_widest_kerb(widest).into());
+        let mut size=RoundaboutSize::for_widest_kerb(widest);
+        if let Some(r)=node.roundabout_radius_m.filter(|r|(15.0..=65.0).contains(r)){
+            size.outer=r+CIRCULATING_M*0.5;
+            size.island=r-CIRCULATING_M*0.5;
+            size.fillet=size.fillet.min(size.island);
+        }
+        out.insert(index, size.into());
     }
     out
 }
@@ -2412,6 +2399,7 @@ fn merge_continuations(
             && !rb.bridge
             && ha.layer == hb.layer
             && ha.oneway == hb.oneway
+            && ha.cross_section() == hb.cross_section()
             && (!ha.oneway || end_to_start(ra, rb) || end_to_start(rb, ra))
             && gentle
     };
@@ -2613,21 +2601,35 @@ fn free_flow_connectors(network: &mut Network, node: u32) {
         let (p, q) = (from.path.end(), to.path.start());
         let (dir, out) = (end_dir(&from), start_dir(&to));
         let gap = Vec2::new(q.x - p.x, q.z - p.z).length();
-        let handle = (gap * 0.4).max(0.2);
-        let plan = cubic_points(
+        // A through lane on a pair of abutting decks has a common station.
+        // Offset ends on the inside of a bend can overlap by centimetres.
+        // Snap both to the joint so a short cubic never doubles back on itself.
+        let joint=movement==Movement::Straight && gap<1.0 && dir.dot(out)>0.97
+            && [from.road,to.road].iter().all(|&id|network.road(id).is_some_and(|r|!r.oneway));
+        let handle = gap * 0.4;
+        let plan = if joint {
+            let mid=(p+q)*0.5;
+            let mut inbound=from.path.points().to_vec();
+            let mut outbound=to.path.points().to_vec();
+            *inbound.last_mut().unwrap()=mid;
+            outbound[0]=mid;
+            network.lanes[a].path=Path::new(inbound);
+            network.lanes[b].path=Path::new(outbound);
+            vec![Vec2::new(mid.x,mid.z);2]
+        } else {cubic_points(
             Vec2::new(p.x, p.z),
             Vec2::new(p.x, p.z) + dir * handle,
             Vec2::new(q.x, q.z) - out * handle,
             Vec2::new(q.x, q.z),
             20,
-        );
+        )};
         let steps = plan.len() - 1;
         let points: Vec<Vec3> = plan
             .iter()
             .enumerate()
             .map(|(index, point)| {
                 let t = index as f32 / steps.max(1) as f32;
-                Vec3::from_plan(*point, lerp_height(p.y, q.y, t))
+                Vec3::from_plan(*point, if joint{(p.y+q.y)*0.5}else{lerp_height(p.y, q.y, t)})
             })
             .collect();
         let id = format!("{}>{}", from.id, to.id);
@@ -3110,6 +3112,70 @@ mod tests {
             JunctionSpec::default(),
             city.seed,
         )
+    }
+
+    #[test]
+    fn parallel_right_turns_at_a_t_junction_keep_distinct_exit_lanes() {
+        let frame = CityFrameInfo {
+            origin: urban::Point {
+                x_km: 0.0,
+                y_km: 0.0,
+            },
+            rotation_radians: 0.0,
+        };
+        let nodes: Vec<_> = [(0., 0.), (-110., 0.), (0., 110.), (0., -110.)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (x, z))| SdNode {
+                roundabout_radius_m:None,
+                id: i as u32,
+                point: frame.to_world(x, z),
+                role: "junction".into(),
+            })
+            .collect();
+        let class = ModernRoadClass::Arterial;
+        let section = urban::cross_section(class);
+        let sd: Vec<_> = (1..=3)
+            .map(|id| SdRoad {
+                id,
+                from: id,
+                to: 0,
+                class,
+                bridge: false,
+            })
+            .collect();
+        let hd: Vec<_> = sd
+            .iter()
+            .map(|r| HdRoad {
+                survey: None,
+                id: r.id,
+                sd_road: r.id,
+                class,
+                width_metres: section.width_metres,
+                median_metres: section.median_metres,
+                centreline: vec![nodes[r.from as usize].point, nodes[0].point],
+                bridge: false,
+                layer: 0,
+                oneway: false,
+                lanes: Vec::new(),
+                connectors: Vec::new(),
+            })
+            .collect();
+        let network = derive(&nodes, &sd, &hd, frame, JunctionSpec::default(), 42);
+        let mut targets = Vec::new();
+        for lane in network
+            .incoming(0)
+            .filter(|lane| lane.road == 1 && lane.use_kind != LaneUse::Bike)
+        {
+            assert!(!lane.allowed.contains(&Movement::Straight));
+            if lane.allowed.contains(&Movement::Right) {
+                let exits = network.successors_of(lane);
+                assert_eq!(exits.len(), 1);
+                assert_eq!(exits[0].road, 2);
+                targets.push(exits[0].index);
+            }
+        }
+        assert_eq!(targets, vec![1, 2]);
     }
 
     #[test]

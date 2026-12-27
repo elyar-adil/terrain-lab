@@ -318,10 +318,7 @@ impl Path {
             return (self.points[0], Vec2::new(1.0, 0.0));
         }
         let station = clamp(station, 0.0, self.length);
-        let mut index = 0;
-        while index + 2 < self.stations.len() && self.stations[index + 1] < station {
-            index += 1;
-        }
+        let index = self.segment_at(station);
         let start = self.stations[index];
         let segment = self.stations[index + 1] - start;
         let t = if segment > EPSILON {
@@ -335,6 +332,33 @@ impl Path {
             Vec3::new(lerp(a.x, b.x, t), lerp(a.y, b.y, t), lerp(a.z, b.z, t)),
             Vec2::new(b.x - a.x, b.z - a.z).normalize(),
         )
+    }
+
+    fn segment_at(&self,station:f32)->usize{
+        self.stations.partition_point(|s|*s<station)
+            .saturating_sub(1).min(self.stations.len()-2)
+    }
+
+    /// Offset each endpoint of a segment at the meeting of its two parallel
+    /// edges, then interpolate along the offset segment. Using a miter at
+    /// vertices only makes extra samples on the inside of a bend double back.
+    pub fn mitred_at(&self, station:f32, lateral:f32)->Vec3 {
+        if self.is_empty() || lateral.abs()<EPSILON {return self.sample(station).0;}
+        let s=station.clamp(0.,self.length);
+        let i=self.segment_at(s);
+        let tangent=|a:usize,b:usize|{
+            let d=self.points[b]-self.points[a];
+            Vec2::new(d.x,d.z).normalize()
+        };
+        let dir=tangent(i,i+1);
+        let join=|a:Vec2,b:Vec2|{
+            let t=(a+b).normalize();
+            if t==Vec2::ZERO {dir.left_normal()}else{t.left_normal()/t.dot(dir).max(0.3)}
+        };
+        let n0=if i>0 {join(tangent(i-1,i),dir)}else{dir.left_normal()};
+        let n1=if i+2<self.points.len(){join(dir,tangent(i+1,i+2))}else{dir.left_normal()};
+        let t=(s-self.stations[i])/(self.stations[i+1]-self.stations[i]).max(EPSILON);
+        self.points[i].lerp(self.points[i+1],t)+Vec3::from_plan(n0.lerp(n1,t)*lateral,0.)
     }
 
     /// Plan position at a station, no lateral offset.
@@ -782,6 +806,17 @@ mod tests {
         let (position, tangent) = path.sample(15.0);
         assert!((position - Vec3::new(10.0, 1.0, 5.0)).length() < 1.0e-4);
         assert!((tangent - Vec2::new(0.0, 1.0)).length() < 1.0e-4);
+    }
+
+    #[test]
+    fn sampling_the_inside_edge_at_a_bend_never_doubles_back() {
+        let path=Path::from_plan([[0.,0.],[10.,0.],[10.,15.]]);
+        let a=path.mitred_at(9.9,3.);
+        let b=path.mitred_at(10.,3.);
+        let c=path.mitred_at(10.1,3.);
+        assert!(a.x<b.x && b.z<c.z);
+        assert!((b.x-7.).abs()<0.001 && (b.z-3.).abs()<0.001);
+        assert!(a.distance(c)<0.15);
     }
 
     #[test]

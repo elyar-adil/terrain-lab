@@ -56,7 +56,7 @@ mod viaduct;
 use viaduct::Gap;
 
 pub use markings::junction_lane_guides;
-pub use signals::{SignalLamp, SignalRig, signal_axis};
+pub use signals::{SignalLamp, SignalRig, signal_axis, signal_plan};
 
 use crate::math::{MAX_RESAMPLE_METRES, Path, Vec2, Vec3, cubic_points};
 use crate::mesh::{GroupStyle, MeshBuilder};
@@ -180,6 +180,20 @@ impl Carriageway {
     /// at most two metres apart along a widening's taper so its curve is smooth.
     pub fn stations(&self, from: f32, to: f32, step: f32) -> Vec<f32> {
         let mut out = stations(&self.path, from, to, step);
+        // Every road layer and the lane paths use the same samples through
+        // the crown transition. A long straight may otherwise connect its
+        // two flat ends with a single face, burying or floating its paint.
+        if self.flatten > 0.0 && self.rise > 0.0 {
+            let blend = self.flatten.min(self.length * 0.5);
+            for i in 1..=5 {
+                let d = blend * i as f32 / 5.0;
+                for station in [d, self.length - d] {
+                    if station > from + 0.05 && station < to - 0.05 {
+                        out.push(station);
+                    }
+                }
+            }
+        }
         for (k, w) in self.widen.iter().enumerate() {
             if !w.is_some() {
                 continue;
@@ -213,36 +227,31 @@ impl Carriageway {
 
     /// Extra lift a point at `offset` gets from the cross-fall.
     pub fn lift(&self, offset: f32, station: f32) -> f32 {
+        self.lift_at_lateral(offset + self.widening(station, offset), station)
+    }
+
+    /// Physical offsets already include any width added for a turn bay.
+    pub(crate) fn lift_at_lateral(&self, lateral: f32, station: f32) -> f32 {
         if self.rise <= 0.0 {
             return 0.0;
         }
-        let span = (self.half - self.crest).max(0.5);
-        let across = (offset.abs() - self.crest).max(0.0) / span;
+        let extra = self.widening(station, self.half.copysign(lateral)).abs();
+        let span = (self.half + extra - self.crest).max(0.5);
+        let across = (lateral.abs() - self.crest).max(0.0) / span;
         (self.rise * (1.0 - across.min(1.0))) * self.crown_factor(station)
     }
 
     /// A point on the crowned surface, `lift` metres above the gutter datum.
     pub fn point(&self, station: f32, offset: f32, lift: f32) -> Vec3 {
-        let crown = self.lift(offset, station);
         let offset = offset + self.widening(station, offset);
-        let (position, tangent) = self.path.sample(station);
-        // At a vertex the offset is mitred, so the edges of the two segments
-        // meet there instead of leaving a notch on the outside of the bend.
-        let before = self.path.tangent_at(station - 0.01);
-        let after = self.path.tangent_at(station + 0.01);
-        let lateral =
-            if before.dot(after) < 0.9999 && station > 0.01 && station < self.length - 0.01 {
-                let bisector = (before + after).normalize();
-                let cos = bisector.dot(after).max(0.3);
-                bisector.left_normal() * (offset / cos)
-            } else {
-                tangent.left_normal() * offset
-            };
-        Vec3::new(
-            position.x + lateral.x,
-            position.y + lift + crown,
-            position.z + lateral.y,
-        )
+        self.point_at_lateral(station, offset, lift)
+    }
+
+    pub(crate) fn point_at_lateral(&self, station: f32, offset: f32, lift: f32) -> Vec3 {
+        let crown = self.lift_at_lateral(offset, station);
+        let mut position = self.path.mitred_at(station, offset);
+        position.y += lift + crown;
+        position
     }
 }
 
@@ -652,6 +661,7 @@ pub(super) fn quad_clipped(
     quad: [Vec3; 4],
     uvs: Option<[(f32, f32); 4]>,
     clips: &[Vec<Vec2>],
+    kerb_height: Option<f32>,
 ) {
     let plan: Vec<Vec2> = quad.iter().map(|p| Vec2::new(p.x, p.z)).collect();
     // A point's texture coordinates: the corners' `uvs` carried in as the
@@ -696,6 +706,27 @@ pub(super) fn quad_clipped(
         quad.iter().map(|q| q.y).sum::<f32>() * 0.25
     };
     for piece in crate::buildings::cut_away(plan.clone(), clips) {
+        if let Some(rise) = kerb_height {
+            // The same cut defines the visible stone and its two upright
+            // faces. A midpoint test on the uncut segment misses short gaps.
+            let winding = crate::math::signed_area(&piece);
+            for (&a, &b) in piece.iter().zip(piece.iter().cycle().skip(1)) {
+                let (a, b) = if winding > 0. { (b, a) } else { (a, b) };
+                let (s0, s1) = (uv_at(a).1, uv_at(b).1);
+                // No transverse walls between successive samples of a run.
+                if (s0 - s1).abs() < 0.001 {
+                    continue;
+                }
+                kerb_face(
+                    builder,
+                    Vec3::from_plan(a, height(a)),
+                    Vec3::from_plan(b, height(b)),
+                    s0,
+                    s1,
+                    rise,
+                );
+            }
+        }
         for [i, j, k] in crate::math::triangulate(&piece) {
             let (a, b, c) = (
                 Vec3::from_plan(piece[i], height(piece[i])),
@@ -713,46 +744,48 @@ pub(super) fn quad_clipped(
     }
 }
 
-/// [`sweep`]'s two walls, leaving out every piece that would stand on a
-/// carriageway in `clips`.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn sweep_clipped(
+/// U rises from the local gutter and V follows the same station as the cap.
+fn kerb_face(builder: &mut MeshBuilder, a: Vec3, b: Vec3, s0: f32, s1: f32, rise: f32) {
+    let up = Vec3::new(0., rise, 0.);
+    builder.quad_uv(
+        "kerb",
+        a - up,
+        b - up,
+        b,
+        a,
+        [(0., s0), (0., s1), (rise, s1), (rise, s0)],
+        None,
+    );
+}
+
+/// A raised kerb follows the road grade at both ends of every segment.
+/// Deck skirts use `sweep` instead and extend down from the roadbed.
+fn kerb_clipped(
     builder: &mut MeshBuilder,
-    material: &str,
     surface: &Carriageway,
     inner: f32,
     outer: f32,
     from: f32,
     to: f32,
-    thickness: f32,
     clips: &[Vec<Vec2>],
 ) {
-    if clips.is_empty() {
-        sweep(
-            builder, material, surface, inner, outer, from, to, thickness,
-        );
-        return;
-    }
-    let run = surface.stations(from, to, 2.0);
+    let rise = level::KERB + 0.002;
+    let step = if clips.is_empty() {
+        MAX_RESAMPLE_METRES
+    } else {
+        2.
+    };
+    let run = surface.stations(from, to, step);
     for pair in run.windows(2) {
-        for offset in [inner, outer] {
-            let (p, q) = (
-                surface.point(pair[0], offset, 0.0),
-                surface.point(pair[1], offset, 0.0),
-            );
-            let mid = Vec2::new((p.x + q.x) * 0.5, (p.z + q.z) * 0.5);
-            if clips
-                .iter()
-                .any(|ring| crate::math::point_in_ring(mid, ring))
-            {
-                continue;
-            }
-            let (a, b) = if offset == inner {
-                (Vec2::new(p.x, p.z), Vec2::new(q.x, q.z))
-            } else {
-                (Vec2::new(q.x, q.z), Vec2::new(p.x, p.z))
-            };
-            builder.wall(material, a, b, p.y - thickness, p.y, None);
+        let (s0, s1) = (pair[0], pair[1]);
+        let uv = [(inner, s0), (outer, s0), (outer, s1), (inner, s1)];
+        let [a, b, c, d] = uv.map(|(offset, s)| surface.point(s, offset, rise));
+        if clips.is_empty() {
+            builder.quad_uv("kerb", a, b, c, d, uv, None);
+            kerb_face(builder, d, a, s1, s0, rise);
+            kerb_face(builder, b, c, s0, s1, rise);
+        } else {
+            quad_clipped(builder, "kerb", [a, b, c, d], Some(uv), clips, Some(rise));
         }
     }
 }
@@ -779,22 +812,9 @@ pub(super) fn sweep(
         );
         if let Some((pa, pb)) = previous {
             // Two side walls, wound outward on both sides.
-            builder.wall(
-                material,
-                Vec2::new(pa.x, pa.z),
-                Vec2::new(pb.x, pb.z),
-                pa.y - thickness,
-                pa.y,
-                None,
-            );
-            builder.wall(
-                material,
-                Vec2::new(pb.x, pb.z),
-                Vec2::new(pa.x, pa.z),
-                pb.y - thickness,
-                pb.y,
-                None,
-            );
+            let down = Vec3::new(0.0, thickness, 0.0);
+            builder.quad(material, pa, a, a - down, pa - down, None);
+            builder.quad(material, b, pb, pb - down, b - down, None);
         }
         previous = Some((a, b));
     }
@@ -838,6 +858,7 @@ fn declare(builder: &mut MeshBuilder) {
         "rail.steel",
         "marking.white",
         "marking.yellow",
+        "marking.black",
         "marking.crosswalk",
         "marking.dashed-3-5",
         "marking.dashed-6-9",
@@ -891,7 +912,7 @@ pub fn build(network: &Network, builder: &mut MeshBuilder, seed: u32) -> StreetO
         if road.is_motorway() && road.layer != 0 {
             viaduct::structure(network, road, &joins, builder);
         } else {
-            bridge::bridge_structure(road, builder);
+            bridge::bridge_structure(network, road, builder);
         }
     }
     let mut output = StreetOutput::default();

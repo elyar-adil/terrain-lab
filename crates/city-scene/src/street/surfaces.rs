@@ -85,19 +85,38 @@ pub(super) fn road_surface(
     let length = surface.length;
     let half = road.half_width();
 
-    // The carriageway proper.
-    ribbon(
-        builder,
-        "asphalt",
-        &surface,
-        -half,
-        half,
-        0.0,
-        length,
-        super::level::ROAD,
-        None,
-        super::Uvs::World,
-    );
+    // Each face ends at a change of cross-fall. A single gutter-to-gutter
+    // quad would erase the crown under the lane paths and paint.
+    let asphalt = |builder: &mut MeshBuilder, a: f32, b: f32| {
+        if (b - a).abs() > 0.001 {
+            ribbon(
+                builder,
+                "asphalt",
+                &surface,
+                a.min(b),
+                a.max(b),
+                0.0,
+                length,
+                super::level::ROAD,
+                None,
+                super::Uvs::World,
+            );
+        }
+    };
+    let motor_edge = section.half_carriageway();
+    asphalt(builder, -surface.crest, surface.crest);
+    for side in [-1.0, 1.0] {
+        let limit =
+            if section.bike_lane_width > 0.0 || (section.shoulder_width > 0.0 && !road.oneway) {
+                motor_edge
+            } else {
+                half
+            };
+        asphalt(builder, side * surface.crest, side * limit);
+        if section.bike_lane_width > 0.0 {
+            asphalt(builder, side * (half - 0.6).max(motor_edge), side * half);
+        }
+    }
 
     // The non-motorized lane (非机动车道) and the hard shoulder.  A separate
     // material, not a tint: the renderer multiplies vertex colours only on the
@@ -105,7 +124,6 @@ pub(super) fn road_surface(
     // dropped and a 32 m arterial reads as one undifferentiated slab.  Chinese
     // 非机动车道 asphalt is coarser, greyer and patched, which is what separates
     // it from the carriageway at a glance.
-    let motor_edge = section.half_carriageway();
     if section.bike_lane_width > 0.0 {
         for side in [-1.0_f32, 1.0] {
             let inner = side * motor_edge;
@@ -127,12 +145,26 @@ pub(super) fn road_surface(
             );
         }
     }
-    if section.shoulder_width > 0.0 {
+    if section.shoulder_width > 0.0 && !road.oneway {
         for side in [-1.0_f32, 1.0] {
             let inner = side * (motor_edge + section.bike_lane_width);
             let outer = inner + side * section.shoulder_width;
             // Where the deck widens into a ramp the shoulder is lane.
-            let (pieces, _) = super::markings::split_by(length, tapers, side);
+            let (pieces, merges) = super::markings::split_by(length, tapers, side);
+            for (from, to) in merges {
+                ribbon(
+                    builder,
+                    "asphalt",
+                    &surface,
+                    inner.min(outer),
+                    inner.max(outer),
+                    from,
+                    to,
+                    super::level::ROAD,
+                    None,
+                    super::Uvs::World,
+                );
+            }
             for (from, to) in pieces {
                 ribbon(
                     builder,
@@ -152,16 +184,19 @@ pub(super) fn road_surface(
 
     // Pavement skirt.  Without it a road is a floating decal: the kerb face and
     // the road's underside are what visually anchor it to the block.
-    sweep(
-        builder,
-        "asphalt.pavement",
-        &surface,
-        -half,
-        half,
-        0.0,
-        length,
-        road.deck_thickness,
-    );
+    // Bridge girders and viaducts already provide the deck faces.
+    if road.layer == 0 || (!road.bridge && !road.is_motorway()) {
+        sweep(
+            builder,
+            "asphalt.pavement",
+            &surface,
+            -half,
+            half,
+            0.0,
+            length,
+            road.deck_thickness,
+        );
+    }
 
     if !road.has_sidewalk() {
         median_and_hazard(builder, road, &surface, spec);
@@ -296,27 +331,13 @@ pub(super) fn road_surface(
         // there* — left continuous it pokes through the ramp and the crossing
         // reads as a trip hazard modelled in concrete.
         for (from, to, clips) in &footway {
-            super::ribbon_clipped(
+            super::kerb_clipped(
                 builder,
-                "kerb",
                 &surface,
                 kerb_from.min(kerb_to),
                 kerb_from.max(kerb_to),
                 *from,
                 *to,
-                super::level::KERB + 0.002,
-                super::Uvs::None,
-                clips,
-            );
-            super::sweep_clipped(
-                builder,
-                "kerb",
-                &surface,
-                kerb_from.min(kerb_to),
-                kerb_from.max(kerb_to),
-                *from,
-                *to,
-                super::level::KERB,
                 clips,
             );
         }
@@ -446,7 +467,7 @@ fn kerb_ramp(
         if on_road(&[a, b, c, d]) {
             // Cut, keeping the slope: each piece's height is read off the
             // quad it came from.
-            super::quad_clipped(builder, "sidewalk", [a, b, c, d], Some(uvs), clips);
+            super::quad_clipped(builder, "sidewalk", [a, b, c, d], Some(uvs), clips, None);
             return;
         }
         builder.quad_uv("sidewalk", a, b, c, d, uvs, None);
@@ -531,7 +552,7 @@ fn splitter_island(
         let near_nose = index >= nose_from - 1 || index == 0 || next == 0;
         let material = match (near_nose, index % 2) {
             (true, 0) => "marking.yellow",
-            (true, _) => "asphalt.pavement",
+            (true, _) => "marking.black",
             _ => "kerb",
         };
         builder.wall(
@@ -555,7 +576,7 @@ fn splitter_island(
 
 /// The median: two kerb faces, a planted bed, and the yellow-on-black hazard
 /// marking on the nose at each junction end.
-fn median_and_hazard(
+pub(super) fn median_and_hazard(
     builder: &mut MeshBuilder,
     road: &Road,
     surface: &Carriageway,
@@ -586,158 +607,75 @@ fn median_and_hazard(
     if to - from < 1.0 {
         return;
     }
+    let joints = surface.stations(from, to, crate::math::MAX_RESAMPLE_METRES);
     for side in [-1.0_f32, 1.0] {
+        // A kerb has a traffic face and a soil face. The planted top is
+        // below the rim, so a floating top ribbon leaves a conspicuous gap
+        // when seen across the median at dashboard height.
+        let along = |s: f32, d: f32, y: f32| surface.point(s, side * (median_half + d), y);
+        for pair in joints.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            for (d, foot, sign) in [
+                (0.12, super::level::ROAD, side),
+                (-0.12, super::level::MEDIAN, -side),
+            ] {
+                let mut q = [
+                    along(a, d, foot),
+                    along(b, d, foot),
+                    along(b, d, super::level::KERB),
+                    along(a, d, super::level::KERB),
+                ];
+                let mut uv = [
+                    (foot, a),
+                    (foot, b),
+                    (super::level::KERB, b),
+                    (super::level::KERB, a),
+                ];
+                if sign < 0. {
+                    q.reverse();
+                    uv.reverse();
+                }
+                builder.quad_uv("kerb", q[0], q[1], q[2], q[3], uv, None);
+            }
+        }
         ribbon(
             builder,
             "kerb",
             surface,
-            (side * median_half - 0.12).min(side * median_half + 0.12),
-            (side * median_half - 0.12).max(side * median_half + 0.12),
+            side * median_half - 0.12,
+            side * median_half + 0.12,
             from,
             to,
             super::level::KERB,
             None,
-            super::Uvs::None,
+            super::Uvs::Frame,
         );
     }
+    // Close the ends with a transverse kerb. The soil stops at its back
+    // face, so instanced grass cannot grow up through the warning paint.
+    let half = median_half - 0.12_f32.min(median_half * 0.8);
+    let cap = |at: f32, inward: f32, crossing: bool, builder: &mut MeshBuilder| {
+        if !crossing {
+            return at;
+        }
+        let back = at + inward * 0.24;
+        median_nose(builder, surface, half, at, back, spec.median_hazard_length);
+        back
+    };
+    let soil_start = cap(from, 1., road.crossing_start || road.walk_start, builder);
+    let soil_end = cap(to, -1., road.crossing_end || road.walk_end, builder);
     ribbon(
         builder,
         "median.plant",
         surface,
-        -median_half,
-        median_half,
-        from,
-        to,
+        -half,
+        half,
+        soil_start,
+        soil_end,
         super::level::MEDIAN,
         None,
         super::Uvs::World,
     );
-    median_planting(builder, road, surface, median_half, from, to);
-    // The nose: the black-and-yellow diagonal on the median's end, the single
-    // most recognisable piece of Chinese junction furniture there is.
-    for (start, outward, crossing) in [
-        (from, 1.0_f32, road.crossing_start || road.walk_start),
-        (to, -1.0_f32, road.crossing_end || road.walk_end),
-    ] {
-        if !crossing {
-            continue;
-        }
-        let end = (start + outward * spec.median_hazard_length).clamp(from, to);
-        if (end - start).abs() < 0.2 {
-            continue;
-        }
-        hazard_stripes(builder, surface, -median_half, median_half, start, end);
-    }
-}
-
-/// What a Chinese median is planted with (the Shanghai, Shenzhen, Urumqi and
-/// Kuitun photographs): a clipped hedge (小叶女贞, 黄杨) along its middle, cut
-/// square and about 0.9 m high, and on a median two metres or more a band of
-/// bedding flowers along each edge, one colour to a street. The hedge stops a
-/// metre and a half short of each nose, where it would hide a pedestrian.
-fn median_planting(
-    builder: &mut MeshBuilder,
-    road: &Road,
-    surface: &Carriageway,
-    median_half: f32,
-    from: f32,
-    to: f32,
-) {
-    let (from, to) = (from + 1.5, to - 1.5);
-    if median_half < 0.5 || to - from < 3.0 {
-        return;
-    }
-    let bed = super::level::MEDIAN;
-    let flowers = median_half >= 1.0;
-    if flowers {
-        let colour = ["flowers/red", "flowers/pink", "flowers/yellow"][road.id as usize % 3];
-        for side in [-1.0_f32, 1.0] {
-            let (a, b) = (side * (median_half - 0.62), side * (median_half - 0.16));
-            ribbon(
-                builder,
-                colour,
-                surface,
-                a.min(b),
-                a.max(b),
-                from,
-                to,
-                bed + 0.08,
-                None,
-                super::Uvs::World,
-            );
-        }
-    }
-    let half = if flowers {
-        (median_half - 0.75).clamp(0.25, 0.55)
-    } else {
-        (median_half - 0.2).clamp(0.2, 0.45)
-    };
-    let height = 0.9;
-    // A face, wound to look along `out`, with metre UVs (along, up).
-    let face = |builder: &mut MeshBuilder, q: [Vec3; 4], uv: [(f32, f32); 4], out: Vec3| {
-        let n = crate::mesh::face_normal(q[0], q[1], q[2]);
-        if n.dot(out) >= 0.0 {
-            builder.quad_uv("hedge.clipped", q[0], q[1], q[2], q[3], uv, None);
-        } else {
-            builder.quad_uv(
-                "hedge.clipped",
-                q[3],
-                q[2],
-                q[1],
-                q[0],
-                [uv[3], uv[2], uv[1], uv[0]],
-                None,
-            );
-        }
-    };
-    let at = |s: f32, lateral: f32, up: f32| {
-        let p = surface.point(s, lateral, 0.0);
-        Vec3::new(p.x, bed + up, p.z)
-    };
-    let stations = surface.stations(from, to, 2.0);
-    for w in stations.windows(2) {
-        let (s0, s1) = (w[0], w[1]);
-        let up = Vec3::new(0.0, 1.0, 0.0);
-        face(
-            builder,
-            [
-                at(s0, -half, height),
-                at(s1, -half, height),
-                at(s1, half, height),
-                at(s0, half, height),
-            ],
-            [(s0, -half), (s1, -half), (s1, half), (s0, half)],
-            up,
-        );
-        for side in [-1.0_f32, 1.0] {
-            let out = at(s0, side, 0.0) - at(s0, 0.0, 0.0);
-            face(
-                builder,
-                [
-                    at(s0, side * half, 0.0),
-                    at(s1, side * half, 0.0),
-                    at(s1, side * half, height),
-                    at(s0, side * half, height),
-                ],
-                [(s0, 0.0), (s1, 0.0), (s1, height), (s0, height)],
-                out,
-            );
-        }
-    }
-    for (s, sign) in [(from, -1.0_f32), (to, 1.0)] {
-        let along = (at(s + sign * 0.1, 0.0, 0.0) - at(s, 0.0, 0.0)) * sign;
-        face(
-            builder,
-            [
-                at(s, -half, 0.0),
-                at(s, half, 0.0),
-                at(s, half, height),
-                at(s, -half, height),
-            ],
-            [(-half, 0.0), (half, 0.0), (half, height), (-half, height)],
-            along,
-        );
-    }
 }
 
 /// The arterial's median carried straight across a right-in, right-out
@@ -800,44 +738,67 @@ pub(super) fn median_across(network: &Network, junction: &Junction, builder: &mu
     );
 }
 
-/// Diagonal black-and-yellow stripes across a band.
-///
-/// Genuinely diagonal, which needs a parallelogram per stripe rather than a
-/// quad: a vertical stripe reads as a hazard *marker*, and the 45-degree skew is
-/// the whole point of the marking — it is what a driver reads at 60 m as "this
-/// median ends".
-fn hazard_stripes(
+/// Each alternating band wraps from the vertical traffic face onto the
+/// kerb cap. No paint lies over the planted surface or the crossing.
+fn median_nose(
     builder: &mut MeshBuilder,
     surface: &Carriageway,
-    lateral_from: f32,
-    lateral_to: f32,
-    from: f32,
-    to: f32,
+    half: f32,
+    at: f32,
+    back: f32,
+    band_pitch: f32,
 ) {
-    let lo = lateral_from.min(lateral_to);
-    let width = (lateral_to - lateral_from).abs();
-    if width < 0.2 || (to - from).abs() < 0.2 {
-        return;
-    }
-    let pitch = 0.42_f32;
-    let stripes = ((width / pitch).ceil() as usize).max(2);
-    let step = width / stripes as f32;
-    // Skew one full stripe width over the length of the marking, so the bands run
-    // at roughly 45 degrees whatever the marker's proportions.
-    let skew = (to - from).signum() * (to - from) * step / width;
-    for stripe in 0..stripes {
-        let a = lo + step * stripe as f32;
-        let b = a + step * 0.5;
-        let material = if stripe % 2 == 0 {
+    use super::level::{KERB, MEDIAN, ROAD};
+    let count = if band_pitch > 0. {
+        ((2. * half / band_pitch.max(0.2)).round() as usize).max(1) * 2
+    } else {
+        1
+    };
+    let step = 2. * half / count as f32;
+    let sign = (back - at).signum();
+    let point =
+        |i: usize, station, lift| surface.point(station, sign * (-half + step * i as f32), lift);
+    for i in 0..count {
+        let material = if count == 1 {
+            "kerb"
+        } else if i % 2 == 0 {
             "marking.yellow"
         } else {
-            "asphalt.pavement"
+            "marking.black"
         };
-        let p0 = surface.point(from, a, super::level::KERB + 0.004);
-        let p1 = surface.point(from, b, super::level::KERB + 0.004);
-        let p2 = surface.point(to, b + skew, super::level::KERB + 0.004);
-        let p3 = surface.point(to, a + skew, super::level::KERB + 0.004);
-        builder.quad(material, p0, p1, p2, p3, None);
+        let a = point(i, at, KERB);
+        let b = point(i + 1, at, KERB);
+        let c = point(i + 1, back, KERB);
+        let d = point(i, back, KERB);
+        let u = step * i as f32;
+        let v = step * (i + 1) as f32;
+        builder.quad_uv(
+            material,
+            point(i, at, ROAD),
+            point(i + 1, at, ROAD),
+            b,
+            a,
+            [(ROAD, u), (ROAD, v), (KERB, v), (KERB, u)],
+            None,
+        );
+        builder.quad_uv(
+            material,
+            a,
+            b,
+            c,
+            d,
+            [(at, u), (at, v), (back, v), (back, u)],
+            None,
+        );
+        builder.quad_uv(
+            "kerb",
+            d,
+            c,
+            point(i + 1, back, MEDIAN),
+            point(i, back, MEDIAN),
+            [(KERB, u), (KERB, v), (MEDIAN, v), (MEDIAN, u)],
+            None,
+        );
     }
 }
 
@@ -910,18 +871,19 @@ pub(super) fn road_furniture_marks(builder: &mut MeshBuilder, road: &Road, surfa
         let along = rng.range(0.9, 1.6);
         let across = rng.range(0.6, 1.1);
         let offset = -side * rng.range(inner + across, outer - across);
-        let a = surface.point(station - along, offset - across, super::level::ROAD + 0.003);
-        let b = surface.point(station - along, offset + across, super::level::ROAD + 0.003);
-        let c = surface.point(station + along, offset + across, super::level::ROAD + 0.003);
-        let d = surface.point(station + along, offset - across, super::level::ROAD + 0.003);
-        builder.quad_uv(
+        // A fresh patch sits just proud of the course, below the paint.
+        // Follow the same bends and crown samples as the road beneath it.
+        ribbon(
+            builder,
             "asphalt.repair",
-            a,
-            b,
-            c,
-            d,
-            [(a.x, a.z), (b.x, b.z), (c.x, c.z), (d.x, d.z)],
+            surface,
+            offset - across,
+            offset + across,
+            station - along,
+            station + along,
+            super::level::ROAD + 0.011,
             None,
+            super::Uvs::World,
         );
     }
 }
@@ -1074,8 +1036,11 @@ fn corner_paving(
             }
         }
     }
+    let mut station = 0.;
     for pair in kerb.windows(2) {
         let (p0, p1) = (pair[0], pair[1]);
+        let start = station;
+        station += p0.distance(p1);
         if p0.distance(p1) < 1.0e-3 {
             continue;
         }
@@ -1089,8 +1054,6 @@ fn corner_paving(
             continue;
         }
         // The kerb face, toward the box...
-        builder.wall("kerb", p0, p1, super::level::ROAD, WALK_Y, None);
-        // ...and its top, mitred at each point by the neighbouring segments.
         let n = outward(p0, p1) * KERB_TOP;
         let y = super::level::KERB + 0.002;
         let q = [
@@ -1099,10 +1062,19 @@ fn corner_paving(
             Vec3::from_plan(p1 + n, y),
             Vec3::from_plan(p0 + n, y),
         ];
+        let mut uv = [
+            (0., start),
+            (0., station),
+            (KERB_TOP, station),
+            (KERB_TOP, start),
+        ];
         if crate::mesh::face_normal(q[0], q[1], q[2]).y >= 0.0 {
-            builder.quad("kerb", q[0], q[1], q[2], q[3], None);
+            super::kerb_face(builder, q[0], q[1], start, station, y);
+            builder.quad_uv("kerb", q[0], q[1], q[2], q[3], uv, None);
         } else {
-            builder.quad("kerb", q[3], q[2], q[1], q[0], None);
+            super::kerb_face(builder, q[1], q[0], station, start, y);
+            uv.reverse();
+            builder.quad_uv("kerb", q[3], q[2], q[1], q[0], uv, None);
         }
     }
 }
@@ -1269,14 +1241,8 @@ fn yellow_bar(builder: &mut MeshBuilder, a: Vec2, b: Vec2, half: f32) {
     );
 }
 
-/// The give-way line (让行线) across an unsignalised approach: a row of inverted
-/// triangles, which is the one piece of Chinese road marking with no Western
-/// equivalent and is unmistakable.
-///
-/// The triangles' bases sit on the mouth's own edge and their apexes point back
-/// at the driver, so from the saddle they read as a row of arrowheads telling you
-/// to stop.  China also paints a 400 mm stop bar behind them, which is what makes
-/// the line legible at night, so both go down.
+/// Mark the incoming motor lanes behind their stop bar. The mouth of the
+/// street belongs to the zebra, and its outgoing half has no yield control.
 fn give_way_across_approach(
     network: &Network,
     junction: &Junction,
@@ -1304,33 +1270,51 @@ fn give_way_across_approach(
         .min()
         .unwrap_or(3);
     for port in junction.ports.iter().filter(|p| rank(p.road) > major) {
-        let width = port.left.distance(port.right).max(3.0);
-        if width < 3.0 {
+        let Some(road) = network.road(port.road) else {
+            continue;
+        };
+        if road.oneway && port.at_start {
             continue;
         }
-        // Just up the approach from the mouth (the box's kerb face), apex toward
-        // the driver coming in: `dir` points into the box.
-        let along = -port.dir;
-        let mouth = (port.left + port.right) * 0.5;
-        let base = mouth + along * 1.4;
-        let right = Vec2::new(-along.y, along.x);
-        let count = (width / spec.give_way_pitch).floor().max(1.0) as usize;
+        let surface = Carriageway::for_road(road, spec);
+        let side = if port.at_start { -1.0 } else { 1.0 };
+        let along = |distance| {
+            if port.at_start {
+                distance
+            } else {
+                surface.length - distance
+            }
+        };
+        let base = spec.stop_line_at(road.class) + spec.stop_line_width * 0.5 + 0.3;
+        let apex = base + spec.give_way_depth;
+        let opposite = if port.at_start {
+            road.marking_end
+        } else {
+            road.marking_start
+        };
+        if apex + opposite >= surface.length {
+            continue;
+        }
+        let inner = if road.oneway {
+            -road.section.motor_lane_width * 0.5
+        } else {
+            road.section.median_metres * 0.5 + road.section.inner_shoulder
+        };
+        let width =
+            road.section.motor_lane_width * f32::from(road.section.motor_lanes_per_direction);
+        let count = (width / spec.give_way_pitch.max(0.1)).floor().max(1.0) as usize;
         let pitch = width / count as f32;
+        let half = (spec.give_way_width * 0.5).min(pitch * 0.45);
         for index in 0..count {
-            let centre = base + right * ((index as f32 + 0.5 - count as f32 * 0.5) * pitch);
-            // The triangle base is a jurisdiction-level dimension. Keep a
-            // small gap between adjacent triangles when a narrow approach
-            // makes the available pitch smaller than the configured width.
-            let half_pitch = (spec.give_way_width * 0.5).min(pitch * 0.45);
-            let p0 = centre - right * half_pitch;
-            let p1 = centre + right * half_pitch;
-            let apex = centre + along * spec.give_way_depth;
-            let lift = super::level::PAINT;
+            let centre = inner + (index as f32 + 0.5) * pitch;
+            let point = |distance, across| {
+                surface.point_at_lateral(along(distance), side * across, super::level::PAINT)
+            };
             builder.tri_flat(
                 "marking.white",
-                Vec3::new(p0.x, lift, p0.y),
-                Vec3::new(apex.x, lift, apex.y),
-                Vec3::new(p1.x, lift, p1.y),
+                point(base, centre - half),
+                point(apex, centre),
+                point(base, centre + half),
                 None,
             );
         }
@@ -1376,13 +1360,24 @@ pub(super) fn roundabout(
     };
     let segments = ((island * 3.0) as usize).clamp(48, 160);
     let edge = ring(island, segments);
-    for index in 0..edge.len() {
-        builder.wall(
+    // Divide the entire circle into an integer number of stones so the
+    // last radial joint closes over the first, on the face and cap alike.
+    let pitch = (std::f32::consts::TAU * island).round() / segments as f32;
+    let lip = ring(island - 0.3, segments);
+    let y = super::level::KERB + 0.002;
+    for index in 0..segments {
+        let next = (index + 1) % segments;
+        let (s0, s1) = (index as f32 * pitch, (index + 1) as f32 * pitch);
+        let [a, b, c, d] =
+            [edge[index], edge[next], lip[next], lip[index]].map(|p| Vec3::from_plan(p, y));
+        super::kerb_face(builder, b, a, s1, s0, y);
+        builder.quad_uv(
             "kerb",
-            edge[index],
-            edge[(index + 1) % edge.len()],
-            super::level::ROAD,
-            super::level::KERB,
+            a,
+            d,
+            c,
+            b,
+            [(0., s0), (0.3, s0), (0.3, s1), (0., s1)],
             None,
         );
     }
@@ -1395,13 +1390,6 @@ pub(super) fn roundabout(
     };
     band(
         builder,
-        "kerb",
-        island,
-        island - 0.3,
-        super::level::KERB + 0.002,
-    );
-    band(
-        builder,
         "sidewalk",
         island - 0.3,
         island - 1.8,
@@ -1410,14 +1398,19 @@ pub(super) fn roundabout(
     // The planting, and a paved ring through it (the bed's pattern), side by
     // side rather than one over the other.
     let bed = super::level::MEDIAN + 0.10;
-    band(builder, "median.plant", island - 1.8, island * 0.5, bed);
-    band(builder, "sidewalk", island * 0.5, island * 0.5 - 0.8, bed);
-    builder.ground_uv(
-        "median.plant",
-        &ring(island * 0.5 - 0.8, segments),
-        bed,
-        None,
-    );
+    if crate::trees::garden::formal_island(junction) {
+        // The garden carries stepping stones between the beds.
+        builder.ground_uv("median.plant", &ring(island - 1.8, segments), bed, None);
+    } else {
+        band(builder, "median.plant", island - 1.8, island * 0.5, bed);
+        band(builder, "sidewalk", island * 0.5, island * 0.5 - 0.8, bed);
+        builder.ground_uv(
+            "median.plant",
+            &ring(island * 0.5 - 0.8, segments),
+            bed,
+            None,
+        );
+    }
 
     // Each entry's lanes reach the circle between the arm's centreline and its
     // arriving kerb: where those two lines, run on along the arm, meet it.

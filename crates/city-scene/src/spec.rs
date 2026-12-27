@@ -73,7 +73,7 @@ pub struct JunctionSpec {
     pub crossfall: f32,
     /// Width of the tactile paving strip (盲道) behind a dropped kerb, GB 50763.
     pub tactile_width: f32,
-    /// Length of the yellow-on-black hazard marking on a median nose.
+    /// Length of a yellow and black pair along a median nose. Zero leaves bare stone.
     pub median_hazard_length: f32,
     /// Give-way line (让行线) triangle geometry: pitch, base width, depth.
     pub give_way_pitch: f32,
@@ -202,17 +202,17 @@ impl Movement {
 pub fn classify_movement(approach: Vec2, exit: Vec2) -> (Movement, f32) {
     let cross = approach.cross(exit);
     let dot = approach.dot(exit);
-    // Negated so a positive cross — an exit to the driver's right — reads as a
-    // positive turn angle, which is what the arms below are written against.
+    // Right turns have negative angles. Mirrored arms must fall into
+    // mirrored classes even exactly on the angular thresholds.
     let turn = -cross.atan2(dot).to_degrees();
-    if (-45.0..45.0).contains(&turn) {
+    if turn.abs() < 45.0 {
         (Movement::Straight, turn)
-    } else if (45.0..150.0).contains(&turn) {
-        (Movement::Left, turn)
-    } else if (-150.0..-45.0).contains(&turn) {
-        (Movement::Right, turn)
-    } else {
+    } else if turn.abs() >= 150.0 {
         (Movement::UTurn, turn)
+    } else if turn > 0.0 {
+        (Movement::Left, turn)
+    } else {
+        (Movement::Right, turn)
     }
 }
 
@@ -229,8 +229,8 @@ pub fn lane_movement_sets(
     dedicated_left: usize,
     dedicated_right: usize,
 ) -> Vec<Vec<Movement>> {
-    if lane_count == 0 {
-        return Vec::new();
+    if lane_count == 0 || available.is_empty() {
+        return vec![Vec::new(); lane_count];
     }
     let has = |movement: Movement| available.contains(&movement);
     // Preference order for a lane that would otherwise be left with nothing.
@@ -695,8 +695,11 @@ pub fn arrow_polygons(movements: &[Movement]) -> Vec<Vec<(f32, f32)>> {
     let mut unique: Vec<Movement> = movements.to_vec();
     unique.sort();
     unique.dedup();
+    // U-turns connect the two sides of dead ends for routing. They are
+    // never permission to drive straight through the turning head.
+    unique.retain(|m| *m != Movement::UTurn);
     if unique.is_empty() {
-        unique.push(Movement::Straight);
+        return Vec::new();
     }
     let mirrored_turn = mirror(ARROW_TURN);
     let mirrored_straight_turn = mirror(ARROW_STRAIGHT_TURN);
@@ -1027,14 +1030,19 @@ mod tests {
             "stencil centres are {centre_gap} mm apart, expected 800"
         );
         assert!((right_lo - left_hi - 50.0).abs() < 1.0);
-        // A straight stencil beside a turning one uses 225 + 375 + 50.
-        let mixed = arrow_polygons(&[Movement::Straight, Movement::UTurn]);
-        let (_a_lo, a_hi) = span(&mixed[0]);
-        let (b_lo, _b_hi) = span(&mixed[1]);
-        assert!(
-            (b_lo - a_hi - 50.0).abs() < 1.0,
-            "pair gap is {} mm",
-            b_lo - a_hi
+    }
+
+    #[test]
+    fn a_turning_head_never_advertises_a_through_route() {
+        assert!(arrow_polygons(&[]).is_empty());
+        assert!(arrow_polygons(&[Movement::UTurn]).is_empty());
+        assert_eq!(
+            arrow_polygons(&[Movement::Straight, Movement::UTurn]),
+            arrow_polygons(&[Movement::Straight])
+        );
+        assert_eq!(
+            lane_movement_sets(3, &[], 1, 1),
+            vec![Vec::<Movement>::new(); 3]
         );
     }
 

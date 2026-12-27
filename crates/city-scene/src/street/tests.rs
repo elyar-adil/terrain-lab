@@ -29,6 +29,124 @@ fn city_network() -> Network {
     )
 }
 
+#[test]
+fn warning_bands_wrap_the_median_kerb_and_leave_soil_and_crossings_clear() {
+    let network = city_network();
+    let mut road = network
+        .roads
+        .iter()
+        .find(|r| r.class == ModernRoadClass::Arterial && r.layer == 0 && !r.oneway)
+        .unwrap()
+        .clone();
+    road.carriageway = Path::from_plan([[0., 0.], [100., 0.]]);
+    road.section.median_metres = 7.6;
+    road.widen = Default::default();
+    road.walk_start = true;
+    road.walk_end = true;
+    let surface = Carriageway::on_path(road.carriageway.clone(), 16.);
+    let spec = network.spec;
+    let nose = spec.crosswalk_centre(road.class) + spec.crosswalk_depth(road.class) * 0.5 + 0.4;
+    let mut builder = MeshBuilder::new();
+    declare(&mut builder);
+    super::surfaces::median_and_hazard(&mut builder, &road, &surface, &spec);
+    let scene = builder.build();
+    let layer = |material| {
+        scene
+            .meshes
+            .iter()
+            .find(|m| m.material == material)
+            .unwrap()
+    };
+    for material in ["marking.yellow", "marking.black"] {
+        let mesh = layer(material);
+        for p in mesh.positions.chunks_exact(3) {
+            let s = p[0].min(100. - p[0]) - nose;
+            assert!((-0.001..=0.241).contains(&s));
+            assert!(p[2].abs() <= 3.681);
+        }
+        for dir in [-1., 1.] {
+            assert!(mesh.normals.chunks_exact(3).any(|n| n[0] * dir > 0.99));
+        }
+        assert!(mesh.normals.chunks_exact(3).any(|n| n[1] > 0.99));
+    }
+    for p in layer("median.plant").positions.chunks_exact(3) {
+        assert!(p[0].min(100. - p[0]) >= nose + 0.239);
+    }
+}
+
+#[test]
+fn kerb_cap_and_faces_share_stations_on_clipped_and_sloping_roads() {
+    use crate::math::Vec3;
+    let surface = Carriageway::on_path(
+        Path::new(vec![Vec3::new(0., 2., 0.), Vec3::new(16., 2.8, 0.)]),
+        4.,
+    );
+    // A narrow cut that misses the midpoint of the two-metre interval.
+    let clip = vec![
+        Vec2::new(10.2, 3.),
+        Vec2::new(10.6, 3.),
+        Vec2::new(10.6, 5.),
+        Vec2::new(10.2, 5.),
+    ];
+    let mut builder = MeshBuilder::new();
+    super::kerb_clipped(&mut builder, &surface, 4., 4.25, 0., 8., &[]);
+    super::kerb_clipped(&mut builder, &surface, 4., 4.25, 8., 16., &[clip]);
+    let scene = builder.build();
+    let kerb = scene.meshes.iter().find(|g| g.material == "kerb").unwrap();
+    let uv = kerb.uvs.as_ref().unwrap();
+    let mut edges = [0; 2];
+    assert_eq!(uv.len() * 3, kerb.positions.len() * 2);
+    for (i, p) in kerb.positions.chunks_exact(3).enumerate() {
+        let h = p[1] - (2. + 0.05 * p[0]);
+        let rise = super::level::KERB + 0.002;
+        assert!((uv[i * 2 + 1] - p[0]).abs() < 0.001);
+        let n = &kerb.normals[i * 3..][..3];
+        if n[1] > 0.9 {
+            assert!((h - rise).abs() < 0.001);
+            assert!((uv[i * 2] - p[2]).abs() < 0.001);
+        } else {
+            assert!(h.abs() < 0.001 || (h - rise).abs() < 0.001);
+            assert!((uv[i * 2] - h).abs() < 0.001);
+            assert!(n[2] * (p[2] - 4.125) > 0.);
+            for (k, x) in [10.2, 10.6].iter().enumerate() {
+                edges[k] += usize::from((p[0] - x).abs() < 0.001);
+            }
+        }
+    }
+    assert_eq!(edges, [4, 4]);
+    for tri in kerb.indices.chunks_exact(3) {
+        let xs = [tri[0], tri[1], tri[2]].map(|i| kerb.positions[i as usize * 3]);
+        assert!(xs.iter().all(|&x| x < 10.201) || xs.iter().all(|&x| x > 10.599));
+    }
+}
+
+#[test]
+fn kerb_uvs_survive_a_whole_street_mesh() {
+    let mut builder = MeshBuilder::new();
+    build(&city_network(), &mut builder, 42);
+    let scene = builder.build();
+    let group = scene.meshes.iter().find(|g| g.material == "kerb").unwrap();
+    let uv = group.uvs.as_ref().unwrap();
+    assert_eq!(uv.len() * 3, group.positions.len() * 2);
+    // A single UV-less triangle makes the builder fill the entire group
+    // with a constant. Check the station span on actual emitted faces.
+    let running = group
+        .indices
+        .chunks_exact(3)
+        .filter(|tri| {
+            let i = tri[0] as usize;
+            group.normals[i * 3 + 1].abs() < 0.1
+                && tri
+                    .iter()
+                    .any(|&j| (uv[j as usize * 2 + 1] - uv[i * 2 + 1]).abs() > 0.5)
+        })
+        .count();
+    assert!(
+        running > 100,
+        "only {running} vertical kerb faces have stations"
+    );
+}
+
 /// A straight lane heading `+X`, 3.5 m wide, long enough for the arrow.
 fn straight_lane(movements: &[Movement]) -> Lane {
     let length = 90.0;
@@ -59,7 +177,7 @@ fn arrow_vertices(movements: &[Movement]) -> Vec<(f32, f32)> {
     let lane = straight_lane(movements);
     let mut builder = MeshBuilder::new();
     declare(&mut builder);
-    drive_arrow(&mut builder, &lane, &JunctionSpec::default());
+    drive_arrow(&mut builder, &lane, &JunctionSpec::default(), 0.0);
     let scene = builder.build();
     let mut out = Vec::new();
     for group in scene.meshes {
@@ -161,7 +279,7 @@ fn a_lane_without_legal_movements_gets_no_arrow() {
     let lane = straight_lane(&[]);
     let mut builder = MeshBuilder::new();
     declare(&mut builder);
-    drive_arrow(&mut builder, &lane, &JunctionSpec::default());
+    drive_arrow(&mut builder, &lane, &JunctionSpec::default(), 0.0);
     assert_eq!(
         builder.index_count("marking.white"),
         0,
@@ -182,7 +300,7 @@ fn a_short_approach_shortens_the_arrow_instead_of_dropping_it() {
     ]);
     let mut builder = MeshBuilder::new();
     declare(&mut builder);
-    drive_arrow(&mut builder, &lane, &spec);
+    drive_arrow(&mut builder, &lane, &spec, 0.0);
     assert!(
         builder.index_count("marking.white") > 0,
         "a 18.5 m lane dropped its arrow"
@@ -229,7 +347,7 @@ fn every_built_arrow_faces_the_sky() {
         let lane = straight_lane(&movements);
         let mut builder = MeshBuilder::new();
         declare(&mut builder);
-        drive_arrow(&mut builder, &lane, &JunctionSpec::default());
+        drive_arrow(&mut builder, &lane, &JunctionSpec::default(), 0.0);
         for group in builder.build().meshes {
             for normal in group.normals.chunks(3) {
                 assert!(
@@ -397,6 +515,196 @@ fn a_dashed_divider_is_one_quad_not_one_quad_per_dash() {
         span > 250.0,
         "V span was {span}, the dash period would be wrong"
     );
+}
+
+#[test]
+fn landscaped_median_has_white_edges_and_lane_wear() {
+    let network = city_network();
+    let mut road = network
+        .roads
+        .iter()
+        .find(|r| r.class == ModernRoadClass::Arterial && r.layer == 0 && !r.oneway)
+        .unwrap()
+        .clone();
+    road.carriageway = Path::flat(vec![Vec2::new(0., 0.), Vec2::new(140., 0.)]);
+    road.widen = Default::default();
+    road.marking_start = 10.;
+    road.marking_end = 10.;
+    road.section.inner_shoulder = 0.4;
+    for (median, inset, material) in [(7.6, 0.4, "marking.white"), (2.6, 0.24, "marking.yellow")] {
+        road.section.median_metres = median;
+        road.section.width_metres = road.section.derived_width();
+        let mut builder = MeshBuilder::new();
+        declare(&mut builder);
+        super::markings::road_markings(
+            &Network::default(),
+            &road,
+            &mut builder,
+            &network.spec,
+            &[],
+        );
+        let scene = builder.build();
+        let top = TopDown::new(&scene);
+        for side in [-1., 1.] {
+            let at = |d| Vec2::new(70., side * (median * 0.5 + d));
+            assert_eq!(top.top(at(inset)), Some(material));
+            assert_eq!(top.top(at(0.12)), None, "paint reached the kerb");
+        }
+        let tracks = scene.meshes.iter().find(|m| m.material == "road.wear");
+        if median == 7.6 {
+            let tracks = tracks.unwrap();
+            let uv = tracks.uvs.as_ref().unwrap();
+            for (v, st) in tracks.positions.chunks_exact(3).zip(uv.chunks_exact(2)) {
+                assert!((v[0] - (10. + st[1] * 120.)).abs() < 1e-3);
+                let centre = v[2] - (st[0] - 0.5) * 2.56;
+                let dir = if centre > 0. { 1 } else { -1 };
+                let aligned = |i| (road.section.lane_offset(dir, i) - centre).abs() < 1e-3;
+                assert!((0..road.section.motor_lanes_per_direction).any(aligned));
+            }
+        } else {
+            assert!(tracks.is_none());
+        }
+    }
+}
+
+#[test]
+fn angled_arterial_has_two_inbound_stop_bars_and_aligned_dividers() {
+    let generated = city_network();
+    let mut road = generated
+        .roads
+        .iter()
+        .find(|r| r.class == ModernRoadClass::Arterial)
+        .unwrap()
+        .clone();
+    let spec = generated.spec;
+    let direction = Vec2::new(0.8, 0.6);
+    let length = 140.0;
+    let start = Vec2::new(-17.0, 9.0);
+    let at = |s, offset| start + direction * s + direction.left_normal() * offset;
+    road.carriageway = Path::flat(vec![start, at(length, 0.0)]);
+    road.layer = 0;
+    road.widen = Default::default();
+    road.crossing_start = true;
+    road.crossing_end = true;
+    road.walk_start = true;
+    road.walk_end = true;
+    let bar = spec.stop_line_at(road.class);
+    road.marking_start = bar + spec.stop_line_width * 0.5;
+    road.marking_end = road.marking_start;
+    let mut builder = MeshBuilder::new();
+    declare(&mut builder);
+    super::markings::road_markings(&Network::default(), &road, &mut builder, &spec, &[]);
+    let mesh = builder.build();
+    let top = TopDown::new(&mesh);
+    for dir in [-1_i8, 1] {
+        let station = |back| if dir < 0 { back } else { length - back };
+        let lane = |index| road.section.lane_offset(dir, index);
+        for index in 0..road.section.motor_lanes_per_direction {
+            assert_eq!(
+                top.top(at(station(bar), lane(index))),
+                Some("marking.white")
+            );
+            assert_eq!(top.top(at(station(bar), -lane(index))), None);
+        }
+        let divider = (lane(0) + lane(1)) * 0.5;
+        assert_eq!(top.top(at(station(19.0), divider)), Some("marking.white"));
+        assert_eq!(
+            top.top(at(station(19.0), -divider)),
+            Some("marking.dashed-3-5")
+        );
+        assert_eq!(
+            top.top(at(station(63.0), divider)),
+            Some("marking.dashed-3-5")
+        );
+    }
+    let zebra_end = spec.crosswalk_centre(road.class) + spec.crosswalk_depth(road.class) * 0.5;
+    for g in mesh
+        .meshes
+        .iter()
+        .filter(|g| g.material != "marking.crosswalk")
+    {
+        for vertex in g.positions.chunks_exact(3) {
+            let station = (Vec2::new(vertex[0], vertex[2]) - start).dot(direction);
+            assert!(
+                (zebra_end..=length - zebra_end).contains(&station),
+                "paint in zebra at {station} m"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_one_way_ramp_stops_only_at_its_exit_and_a_short_lane_skips_the_far_zebra() {
+    let generated = city_network();
+    let mut road = generated.roads[0].clone();
+    road.class = ModernRoadClass::Expressway;
+    road.section = urban::ramp_cross_section();
+    road.oneway = true;
+    road.widen = Default::default();
+    road.carriageway = Path::from_plan([[0.0, 0.0], [90.0, 0.0]]);
+    road.crossing_start = true;
+    road.crossing_end = true;
+    let spec = generated.spec;
+    let mut network = Network::default();
+    let mut lane = straight_lane(&[Movement::Right]);
+    lane.road = road.id;
+    lane.to_node = road.to_node;
+    network.lanes.push(lane.clone());
+    let mut builder = MeshBuilder::new();
+    declare(&mut builder);
+    super::markings::road_markings(&network, &road, &mut builder, &spec, &[]);
+    let top = TopDown::new(&builder.build());
+    let bar = spec.stop_line_at(road.class);
+    assert_eq!(top.top(Vec2::new(bar, 0.0)), None);
+    assert_eq!(top.top(Vec2::new(90.0 - bar, 0.0)), Some("marking.white"));
+
+    let mut builder = MeshBuilder::new();
+    lane.path = Path::from_plan([[0.0, 0.0], [20.0, 0.0]]);
+    drive_arrow(&mut builder, &lane, &spec, bar);
+    assert_eq!(builder.index_count("marking.white"), 0);
+}
+
+#[test]
+fn generated_lanes_and_asphalt_share_the_crown_and_motor_connectors() {
+    let network = city_network();
+    for c in &network.connectors {
+        let inbound = network.lane(&c.from_lane).unwrap();
+        let outbound = network.lane(&c.to_lane).unwrap();
+        assert_ne!(inbound.use_kind, LaneUse::Bike);
+        assert_ne!(outbound.use_kind, LaneUse::Bike);
+        assert!(inbound.allowed.contains(&c.movement));
+    }
+    let road = network
+        .roads
+        .iter()
+        .find(|road| {
+            road.class == ModernRoadClass::Arterial
+                && road.layer == 0
+                && road.carriageway.length() > 50.0
+        })
+        .unwrap();
+    let mut builder = MeshBuilder::new();
+    declare(&mut builder);
+    super::surfaces::road_surface(&network, road, &mut builder, &network.spec, &[]);
+    let mut mesh = builder.build();
+    mesh.meshes.retain(|m| m.material == "asphalt");
+    let top = TopDown::new(&mesh);
+    let mut count = 0;
+    for lane in network
+        .lanes
+        .iter()
+        .filter(|lane| lane.road == road.id && lane.index == 0 && lane.use_kind != LaneUse::Bike)
+    {
+        let p = lane.path.sample(lane.path.length() * 0.5).0;
+        let (height, _) = top.surface(Vec2::new(p.x, p.z)).unwrap();
+        assert!(
+            height > 0.10 && (height - p.y).abs() < 0.005,
+            "road {height}, tyre {}",
+            p.y
+        );
+        count += 1;
+    }
+    assert_eq!(count, 2);
 }
 
 #[test]
@@ -1154,6 +1462,10 @@ impl TopDown {
 
     /// The material seen from above at `p`, if anything is there.
     fn top(&self, p: Vec2) -> Option<&str> {
+        self.surface(p).map(|(_, material)| material)
+    }
+
+    fn surface(&self, p: Vec2) -> Option<(f32, &str)> {
         let key = (
             (p.x / Self::BIN).floor() as i32,
             (p.y / Self::BIN).floor() as i32,
@@ -1175,7 +1487,7 @@ impl TopDown {
                 best = Some((y, *material));
             }
         }
-        best.map(|(_, m)| self.materials[m].as_str())
+        best.map(|(y, m)| (y, self.materials[m].as_str()))
     }
 }
 

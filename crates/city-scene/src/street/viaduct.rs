@@ -239,6 +239,7 @@ fn declare(builder: &mut MeshBuilder) {
         dynamic: false,
     };
     builder.style(CONCRETE, solid);
+    builder.style("bridge.steel", solid);
     builder.style(PLANTER, solid);
     builder.style(
         GLASS,
@@ -309,7 +310,11 @@ fn girder_outline(half: f32, depth: f32) -> [(f32, f32, [f32; 3]); 6] {
 
 /// The structure of one expressway deck or ramp.
 pub(super) fn structure(network: &Network, road: &Road, joins: &Joins, builder: &mut MeshBuilder) {
-    if road.layer == 0 || road.bridge {
+    if road.bridge {
+        super::bridge::bridge_structure(network, road, builder);
+        return;
+    }
+    if road.layer == 0 {
         return;
     }
     declare(builder);
@@ -424,8 +429,22 @@ pub(super) fn structure(network: &Network, road: &Road, joins: &Joins, builder: 
     if !road.oneway && road.section.median_metres > 0.3 {
         median_barrier(builder, &surface, length);
         let mut s = 20.0;
+        let lamp = crate::furniture::RoadLamp {
+            height: 11.,
+            reach: road.section.median_metres * 0.5 + 3.0,
+            double: true,
+        };
+        let higher: Vec<_> = network
+            .roads
+            .iter()
+            .filter(|r| r.layer > road.layer)
+            .collect();
         while s < length - 10.0 {
-            lamp_column(builder, &surface, s, road.section.median_metres * 0.5 + 3.0);
+            let base = surface.point(s, 0., 1.06);
+            if crate::furniture::clears_decks(higher.iter().copied(), base, lamp.height, lamp.reach)
+            {
+                lamp_column(builder, base, surface.path.tangent_at(s), &lamp);
+            }
             s += 40.0;
         }
     }
@@ -630,24 +649,33 @@ fn median_barrier(builder: &mut MeshBuilder, surface: &Carriageway, length: f32)
 }
 
 /// A twin-arm lamp column on the median barrier.
-fn lamp_column(builder: &mut MeshBuilder, surface: &Carriageway, s: f32, reach: f32) {
-    let base = surface.point(s, 0.0, 1.0);
-    let top = Vec3::new(base.x, base.y + 11.0, base.z);
-    builder.tube(STEEL, base, top, 0.14, 0.09, 6, None);
-    for side in [-1.0_f32, 1.0] {
-        let p = surface.point(s, side * reach, 0.0);
-        let head = Vec3::new(p.x, top.y + 0.4, p.z);
-        builder.tube(STEEL, top, head, 0.06, 0.05, 4, None);
-        builder.tube(
-            STEEL,
-            head,
-            Vec3::new(head.x, head.y - 0.25, head.z),
-            0.22,
-            0.18,
-            6,
-            None,
-        );
+fn lamp_column(
+    builder: &mut MeshBuilder,
+    base: Vec3,
+    tangent: Vec2,
+    lamp: &crate::furniture::RoadLamp,
+) {
+    // The barrier is only 160 mm across at the crown. The anchor plate spans
+    // 416 mm, so locally thicken the barrier with a socket cast into its base.
+    let along = Vec3::from_plan(tangent, 0.);
+    let across = along.cross(Vec3::new(0., 1., 0.));
+    let point = |u: f32, v: f32, h: f32| base + along * u + across * v + Vec3::new(0., h, 0.);
+    let block = |r: f32, h| {
+        [
+            point(-r, -r, h),
+            point(-r, r, h),
+            point(r, r, h),
+            point(r, -r, h),
+        ]
+    };
+    let top = block(0.24, 0.);
+    let foot = block(0.29, -1.11);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        builder.quad(CONCRETE, foot[i], foot[j], top[j], top[i], Some(PIER));
     }
+    builder.quad(CONCRETE, top[0], top[1], top[2], top[3], Some(PARAPET));
+    lamp.build(builder, "bridge.steel", base, plan(across), true);
 }
 
 /// Is a pier at `p` with footprint radius `r` clear of every road below its
@@ -658,29 +686,75 @@ fn clear_of_streets(network: &Network, road: &Road, p: Vec2, r: f32) -> bool {
         if other.id == road.id || other.layer >= road.layer {
             return true;
         }
-        let line: Vec<Vec2> = other
+        let margin = if other.has_sidewalk() {
+            other.section.sidewalk_metres
+        } else {
+            0.8
+        };
+        let clearance = other.half_width() + r + margin;
+        other
             .centreline
             .points()
-            .iter()
-            .map(|q| Vec2::new(q.x, q.z))
-            .collect();
-        crate::math::distance_to_polyline(p, &line) > other.half_width() + r + 0.8
+            .windows(2)
+            .all(|ab| crate::math::point_segment_distance(p, plan(ab[0]), plan(ab[1])) > clearance)
     }) && network
         .junctions
         .iter()
         .all(|junction| !crate::math::point_in_ring(p, &junction.ring))
 }
 
-fn piers(
+/// Steel sole plates sandwich an elastomeric pad. The upper plate penetrates
+/// the soffit enough to take up the deck grade over the 940 mm bearing.
+fn bearing(builder: &mut MeshBuilder, center: Vec2, y: f32) {
+    let steel = [0.14, 0.17, 0.18];
+    let rubber = [0.028, 0.031, 0.035];
+    let ring = |r, h| -> [_; 10] {
+        std::array::from_fn(|k| {
+            let (s, c) = (k as f32 * std::f32::consts::TAU / 10.).sin_cos();
+            Vec3::new(center.x + c * r, y + h, center.y - s * r)
+        })
+    };
+    let mut prev = ring(0.47, 0.);
+    for (r, h, tint) in [
+        (0.47, 0.045, steel),
+        (0.38, 0.045, steel),
+        (0.38, 0.15, rubber),
+        (0.47, 0.15, steel),
+        (0.47, 0.26, steel),
+    ] {
+        let next = ring(r, h);
+        for i in 0..10 {
+            let j = (i + 1) % 10;
+            builder.quad(
+                "bridge.steel",
+                prev[i],
+                prev[j],
+                next[j],
+                next[i],
+                Some(tint),
+            );
+        }
+        prev = next;
+    }
+}
+
+pub(super) fn piers(
     network: &Network,
     road: &Road,
     surface: &Carriageway,
     depth: f32,
     builder: &mut MeshBuilder,
 ) {
+    declare(builder);
     let length = surface.length;
     let half = road.half_width();
-    let span = if road.oneway { 25.0 } else { 30.0 };
+    let span = if road.oneway {
+        25.0
+    } else if road.is_motorway() {
+        30.0
+    } else {
+        28.0
+    };
     // Twin round columns under the webs, or one column under a hammerhead.
     let twin = !road.oneway && cell01(0x7A1, road.id as i32, 3, 11) < 0.5;
     let bottom_half = (half * 0.66).max(1.0) * 0.5 + 0.6;
@@ -689,19 +763,22 @@ fn piers(
         for shift in [0.0_f32, 5.0, -5.0, 10.0, -10.0] {
             let at = (s + shift).clamp(2.0, length - 2.0);
             let (position, _) = surface.path.sample(at);
-            let soffit = position.y - depth;
+            let soffit = if road.is_motorway() {
+                // The girder bottom lies on the chord joining the two webs.
+                surface.point(at, bottom_half, -depth).y
+            } else {
+                position.y - depth
+            };
             if soffit < 1.6 {
                 break;
             }
-            let columns: Vec<f32> = if twin {
-                vec![-bottom_half * 0.55, bottom_half * 0.55]
+            let offsets = if twin {
+                [-bottom_half * 0.55, bottom_half * 0.55]
             } else {
-                vec![0.0]
+                [0., 0.]
             };
-            let points: Vec<Vec2> = columns
-                .iter()
-                .map(|u| plan(surface.point(at, *u, 0.0)))
-                .collect();
+            let columns = offsets.map(|u| plan(surface.point(at, u, 0.)));
+            let points = if twin { &columns[..] } else { &columns[..1] };
             let radius = if road.oneway {
                 0.75
             } else if twin {
@@ -715,11 +792,24 @@ fn piers(
             {
                 continue;
             }
-            let cap = if twin || road.oneway { 0.0 } else { 1.7 };
-            for p in &points {
+            let cap = if twin || road.oneway {
+                0.0
+            } else {
+                1.7_f32.min(soffit * 0.4)
+            };
+            let bearing_bottom = soffit - 0.20;
+            for p in points {
                 let foot = Vec3::new(p.x, -0.3, p.y);
-                let head = Vec3::new(p.x, soffit - cap, p.y);
+                let head = Vec3::new(p.x, bearing_bottom - cap, p.y);
                 builder.tube(CONCRETE, foot, head, radius, radius, 10, Some(PIER));
+                if cap == 0.0 {
+                    let rim: [_; 10] = std::array::from_fn(|k| {
+                        let (s, c) = (k as f32 * std::f32::consts::TAU / 10.).sin_cos();
+                        head - Vec3::new(s * radius, 0., c * radius)
+                    });
+                    builder.fan(CONCRETE, &rim, Some(PIER), Vec3::new(0., 1., 0.));
+                    bearing(builder, *p, bearing_bottom);
+                }
                 // The drain down the column from the deck's gully.
                 let t = surface.path.sample(at).1;
                 let pipe = Vec3::new(
@@ -730,7 +820,7 @@ fn piers(
                 builder.tube(
                     STEEL,
                     Vec3::new(pipe.x, -0.2, pipe.z),
-                    Vec3::new(pipe.x, soffit, pipe.z),
+                    Vec3::new(pipe.x, soffit + 0.16, pipe.z),
                     0.08,
                     0.08,
                     4,
@@ -744,13 +834,30 @@ fn piers(
                 let across = t.left_normal();
                 let along = t * 1.2;
                 let width = bottom_half + 1.2;
-                let top = soffit;
-                let low = soffit - cap;
+                let top = bearing_bottom;
+                let low = top - cap;
                 let corner = |u: f32, l: f32, y: f32| {
                     let q = c + across * u + along * l;
                     Vec3::new(q.x, y, q.y)
                 };
                 let narrow = radius + 0.2;
+                for side in [-1., 1.] {
+                    bearing(builder, c + across * (side * bottom_half * 0.64), top);
+                }
+                for (level, half, sign) in [(top, width, 1.), (low, narrow, -1.)] {
+                    quad_out(
+                        builder,
+                        CONCRETE,
+                        [
+                            corner(-half, -1., level),
+                            corner(half, -1., level),
+                            corner(half, 1., level),
+                            corner(-half, 1., level),
+                        ],
+                        Vec3::new(0., sign, 0.),
+                        PIER,
+                    );
+                }
                 for sa in [-1.0_f32, 1.0] {
                     // The two long faces.
                     let q = [

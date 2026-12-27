@@ -6,8 +6,6 @@
 //! transcription of the source kernel's `junction-spec.js`; the two files
 //! deliberately cannot disagree.
 
-use urban::ModernRoadClass;
-
 use crate::math::{Path, Vec2, Vec3};
 use crate::mesh::MeshBuilder;
 use crate::network::{Lane, LaneUse, Network, Road};
@@ -19,7 +17,7 @@ use super::{Carriageway, Uvs, ribbon};
 ///
 /// `base` is the station of the junction edge — which is station 0 or
 /// `length`, because the carriageway path is already trimmed back to the box —
-/// and `outward` points *away* from the junction, along the road.  Everything
+/// and `outward` points from the carriageway into the junction. Everything
 /// downstream is measured from the edge into the carriageway, which is the
 /// sense that keeps "5.2 m from the junction" meaning the same thing at both
 /// ends.
@@ -124,7 +122,12 @@ fn transverse_stripe(
     to: f32,
     lift: f32,
 ) {
-    if across_to - across_from < 0.02 || to - from < 0.02 {
+    // On a positive approach the far edge has a smaller station.
+    if (across_to - across_from).abs() < 0.02
+        || (to - from).abs() < 0.02
+        || from.min(to) < 0.0
+        || from.max(to) > surface.length
+    {
         return;
     }
     straight_band(
@@ -225,32 +228,84 @@ fn straight_band(
 ) {
     let middle = ((along.0 + along.1) * 0.5).clamp(0.0, surface.length);
     let tangent = surface.path.tangent_at(middle);
-    let a = surface.point(middle, across.0, lift);
-    let b = surface.point(middle, across.1, lift);
-    let at = |p: Vec3, station: f32| {
+    let at = |offset: f32, station: f32| {
         let d = station - middle;
-        Vec3::new(p.x + tangent.x * d, p.y, p.z + tangent.y * d)
+        let p = surface.point(middle, offset, lift);
+        let y = surface.point(station, offset, lift).y;
+        Vec3::new(p.x + tangent.x * d, y, p.z + tangent.y * d)
     };
-    let (pa, pb, qb, qa) = (
-        at(a, along.0),
-        at(b, along.0),
-        at(b, along.1),
-        at(a, along.1),
-    );
-    match anchor {
-        None => builder.quad(material, pa, pb, qb, qa, None),
-        Some((anchor, scale)) => {
-            let (v1, v0) = ((along.0 - anchor) * scale, (along.1 - anchor) * scale);
-            let width = across.1 - across.0;
-            builder.quad_uv(
-                material,
-                pa,
-                pb,
-                qb,
-                qa,
-                [(0.0, v1), (width, v1), (width, v0), (0.0, v0)],
-                None,
-            );
+    // Split a full-width crossing at the crown so its middle cannot sink
+    // into the asphalt. Continue U across the seam and added turn bays.
+    let ends = [across.0, across.1];
+    let crowned = [across.0, 0.0, across.1];
+    let cuts: &[f32] = if surface.flatten > 0.0 && across.0 < 0.0 && across.1 > 0.0 {
+        &crowned
+    } else {
+        &ends
+    };
+    let lateral = |x| x + surface.widening(middle, x);
+    for pair in cuts.windows(2) {
+        let (pa, pb, qb, qa) = (
+            at(pair[0], along.0),
+            at(pair[1], along.0),
+            at(pair[1], along.1),
+            at(pair[0], along.1),
+        );
+        match anchor {
+            None => builder.quad(material, pa, pb, qb, qa, None),
+            Some((anchor, scale)) => {
+                let (v1, v0) = ((along.0 - anchor) * scale, (along.1 - anchor) * scale);
+                let u0 = lateral(pair[0]) - lateral(across.0);
+                let u1 = lateral(pair[1]) - lateral(across.0);
+                builder.quad_uv(
+                    material,
+                    pa,
+                    pb,
+                    qb,
+                    qa,
+                    [(u0, v1), (u1, v1), (u1, v0), (u0, v0)],
+                    None,
+                );
+            }
+        }
+    }
+}
+
+/// A pair of soft wheel paths per lane. Reuse the junction wear material's
+/// unit UVs, following the road's bends and crossfall beneath the paint.
+fn lane_wear(builder: &mut MeshBuilder, road: &Road, surface: &Carriageway, from: f32, to: f32) {
+    let section = road.section;
+    if to - from < 12.0 || section.motor_lane_width < 2.6 {
+        return;
+    }
+    let stations = surface.stations(from, to, crate::math::MAX_RESAMPLE_METRES);
+    for direction in [-1, 1] {
+        for index in 0..section.motor_lanes_per_direction {
+            let centre = section.lane_offset(direction, index);
+            // Use physical offsets so a turn bay cannot pull the outside
+            // track of the through lane along with its widening kerb.
+            let edge = |s| {
+                (
+                    surface.point_at_lateral(s, centre - 1.28, super::level::ROAD + 0.006),
+                    surface.point_at_lateral(s, centre + 1.28, super::level::ROAD + 0.006),
+                    (s - from) / (to - from),
+                )
+            };
+            let mut previous = edge(from);
+            for &station in stations.iter().skip(1) {
+                let (a, b, v0) = previous;
+                let (c, d, v1) = edge(station);
+                builder.quad_uv(
+                    "road.wear",
+                    a,
+                    b,
+                    d,
+                    c,
+                    [(0., v0), (1., v0), (1., v1), (0., v1)],
+                    None,
+                );
+                previous = (c, d, v1);
+            }
         }
     }
 }
@@ -286,7 +341,6 @@ pub(super) fn road_markings(
     let surface = Carriageway::for_road(road, spec);
     let half = road.half_width();
     let median = section.median_metres;
-    let expressway = road.class == ModernRoadClass::Expressway;
 
     // Where the longitudinal paint starts and stops.  `marking_start` and
     // `marking_end` are set-backs from the junction edge, measured on the
@@ -294,11 +348,26 @@ pub(super) fn road_markings(
     let mark_from = road.marking_start.clamp(0.0, length);
     let mark_to = (length - road.marking_end).clamp(0.0, length);
 
-    // Yellow median lines.  A divided street gets two lines either side of its
-    // physical median; an undivided one gets a double yellow on the centre.
-    if median > 0.3 {
+    // A landscaped reservation separates the two carriageways. Its kerbs
+    // carry white edge lines. Keep yellow at narrower dividers and centres.
+    if crate::trees::garden::wide_strip(road) {
+        // The traffic face of the median kerb projects 12 cm into the buffer.
+        let inset = section.inner_shoulder.max(0.12 + spec.edge_line_width);
         for side in [-1.0_f32, 1.0] {
-            let offset = side * (median * 0.5).max(0.15);
+            stripe(
+                builder,
+                "marking.white",
+                &surface,
+                side * (median * 0.5 + inset),
+                mark_from,
+                mark_to,
+                spec.edge_line_width,
+            );
+        }
+        lane_wear(builder, road, &surface, mark_from, mark_to);
+    } else if section.has_median() {
+        for side in [-1.0_f32, 1.0] {
+            let offset = side * (median * 0.5 + section.inner_shoulder * 0.6);
             stripe(
                 builder,
                 "marking.yellow",
@@ -323,75 +392,55 @@ pub(super) fn road_markings(
         }
     }
 
-    // Lane dividers, dashed over the open length and solid inside the 30 m
-    // guide zone before each stop line.  On a short block the guide zone shrinks
-    // and then disappears so a dash is never lost entirely.
+    // Only arriving traffic gets a solid guide. The driver's left boundary
+    // includes the marginal strip beside the median, as the lane paths do.
     let guide = guide_zone_length(length, spec);
-    let dash_material = if expressway {
-        "marking.dashed-6-9"
-    } else {
-        "marking.dashed-3-5"
-    };
-    let count = section.motor_lanes_per_direction;
-    // The dash run, and the phase it is anchored at.  `laneLineStartFor` in the
-    // source kernel puts the first dash's leading edge immediately past the guide
-    // zone, and anchoring the texture there is what guarantees a dash rather
-    // than a five-metre hole where the queue forms.
-    let dash_a = if road.crossing_start {
-        spec.solid_zone_gap + guide
-    } else {
-        mark_from
-    };
-    let dash_b = if road.crossing_end {
-        length - spec.solid_zone_gap - guide
-    } else {
-        mark_to
-    };
-    for direction in [1.0_f32, -1.0] {
-        for index in 1..count {
-            let offset = direction * (median * 0.5 + index as f32 * section.motor_lane_width);
-            if guide >= 6.0 && dash_b > dash_a {
-                dashed_stripe(
+    let first_lane = median * 0.5 + section.inner_shoulder;
+    for (direction, controlled) in [(1.0, road.crossing_end), (-1.0, road.crossing_start)] {
+        let mut dash_a = mark_from;
+        let mut dash_b = mark_to;
+        let mut solid = None;
+        if guide >= 6.0 && controlled {
+            let start = (spec.solid_zone_gap + spec.stop_line_at(road.class) - spec.stop_line_gap)
+                .max(spec.stop_line_at(road.class) + spec.stop_line_width * 0.5);
+            if direction > 0.0 {
+                dash_b = (length - start - guide).max(mark_from);
+                solid = Some((dash_b, (length - start).min(mark_to)));
+            } else {
+                dash_a = (start + guide).min(mark_to);
+                solid = Some((start.max(mark_from), dash_a));
+            }
+        }
+        for index in 1..section.motor_lanes_per_direction {
+            let offset = direction * (first_lane + index as f32 * section.motor_lane_width);
+            if let Some((from, to)) = solid {
+                stripe(
                     builder,
-                    dash_material,
+                    "marking.white",
                     &surface,
                     offset,
-                    dash_a,
-                    dash_b,
+                    from,
+                    to,
                     spec.white_line_width,
-                    dash_a,
-                );
-            } else if guide < 6.0 {
-                // Too short for a guide zone: the divider is dashed end to end so
-                // the lane divider never disappears entirely.
-                dashed_stripe(
-                    builder,
-                    dash_material,
-                    &surface,
-                    offset,
-                    mark_from,
-                    mark_to,
-                    spec.white_line_width,
-                    mark_from,
                 );
             }
-            // The guide zone: `solid_zone_gap` metres past the stop line, for
-            // `guide_zone` metres.
-            if guide >= 6.0 {
-                for approach in approaches(road, spec) {
-                    let solid_a = approach.back(spec.solid_zone_gap + guide);
-                    let solid_b = approach.back(spec.solid_zone_gap);
-                    stripe(
-                        builder,
-                        "marking.white",
-                        &surface,
-                        offset,
-                        solid_a.min(solid_b),
-                        solid_a.max(solid_b),
-                        spec.white_line_width,
-                    );
-                }
-            }
+            // End the final 3 m dash at the guide on a forward lane. On
+            // reverse lanes the guide sits at the start of the UV run.
+            let anchor = if direction > 0.0 && controlled {
+                dash_b - 3.0
+            } else {
+                dash_a
+            };
+            dashed_stripe(
+                builder,
+                "marking.dashed-3-5",
+                &surface,
+                offset,
+                dash_a,
+                dash_b,
+                spec.white_line_width,
+                anchor,
+            );
         }
     }
 
@@ -471,22 +520,28 @@ pub(super) fn road_markings(
         }
     }
 
-    // Design-spec drive arrows, one per motor lane, placed clear of the
-    // crosswalk band.  The arrow's allowed set comes from the connector graph,
-    // so the painted marking and the legal movement are the same fact.
-    // None into a roundabout: its entries all go round, there is no lane to
-    // choose (`docs/city-visual-target.md` §8).
-    let into_roundabout = |node: u32| network.junction(node).is_some_and(|j| j.roundabout);
-    for lane in network.lanes.iter().filter(|lane| {
-        lane.road == road.id
-            && !into_roundabout(lane.to_node)
-            && lane.path.length() > spec.arrow.tip_gap + 1.5 + 2.4
-            && matches!(
-                lane.use_kind,
-                LaneUse::Through | LaneUse::LeftTurn | LaneUse::RightTurn
-            )
-    }) {
-        drive_arrow(builder, lane, spec);
+    approach_arrows(network, road, builder, spec);
+}
+
+fn approach_arrows(network: &Network, road: &Road, builder: &mut MeshBuilder, spec: &JunctionSpec) {
+    // A bend, turning head or roundabout entry has no choice of turn lanes.
+    // The lane graph keeps its U-turns for routing through cul-de-sacs.
+    for lane in road.lane_ids.iter().filter_map(|id| network.lane(id)) {
+        if matches!(lane.use_kind, LaneUse::Bike | LaneUse::Shoulder)
+            || !network
+                .junction(lane.to_node)
+                .is_some_and(|j| j.ports.len() >= 3 && !j.roundabout)
+        {
+            continue;
+        }
+        // At the upstream end the zebra spans both carriageways. Even a
+        // shortened stencil must leave it clear on short blocks.
+        let upstream = if lane.direction > 0 {
+            road.marking_start
+        } else {
+            road.marking_end
+        };
+        drive_arrow(builder, lane, spec, upstream);
     }
 }
 
@@ -820,17 +875,7 @@ fn ramp_markings(network: &Network, road: &Road, builder: &mut MeshBuilder, spec
             );
         }
     }
-    // None into a roundabout: its entries all go round, there is no lane to
-    // choose (`docs/city-visual-target.md` §8).
-    let into_roundabout = |node: u32| network.junction(node).is_some_and(|j| j.roundabout);
-    for lane in network.lanes.iter().filter(|lane| {
-        lane.road == road.id
-            && !into_roundabout(lane.to_node)
-            && lane.path.length() > spec.arrow.tip_gap + 1.5 + 2.4
-            && network.junction(lane.to_node).is_some()
-    }) {
-        drive_arrow(builder, lane, spec);
-    }
+    approach_arrows(network, road, builder, spec);
 }
 
 /// Lane paint on a viaduct: edge lines, lane dividers and the median line, but
@@ -846,7 +891,8 @@ fn elevated_markings(road: &Road, builder: &mut MeshBuilder, spec: &JunctionSpec
     let median_half = section.median_metres * 0.5;
     for direction in [1.0_f32, -1.0] {
         for index in 1..section.motor_lanes_per_direction {
-            let offset = direction * (median_half + index as f32 * section.motor_lane_width);
+            let offset = direction
+                * (median_half + section.inner_shoulder + index as f32 * section.motor_lane_width);
             dashed_stripe(
                 builder,
                 "marking.dashed-3-5",
@@ -873,7 +919,11 @@ fn elevated_markings(road: &Road, builder: &mut MeshBuilder, spec: &JunctionSpec
             builder,
             "marking.yellow",
             &surface,
-            side * median_half.max(0.15),
+            side * if median_half > 0.15 {
+                median_half + section.inner_shoulder * 0.6
+            } else {
+                0.15
+            },
             0.0,
             length,
             spec.yellow_line_width,
@@ -889,69 +939,39 @@ pub(super) fn guide_zone_length(usable: f32, spec: &JunctionSpec) -> f32 {
     }
 }
 
-/// A design-spec GB 5768.3 drive arrow.
-///
-/// # Two things the previous version got wrong
-///
-/// * **The size.**  The city kernel draws the stencil at the approach's
-///   *reserved* footprint: `length = min(footprint, total - tipGap - 1.5)` with
-///   `footprint = 5` and `tipGap = 13`.  The millimetre stencil table is the GB
-///   *shape* — shaft, head, barbs — and the whole stencil scales by
-///   `length / 3.05`, so at the full footprint the arrow is 5 m long with a
-///   740 mm head.  That is what the reference city renders and what reads at
-///   the distance a queueing driver sees it; a strict 3.05 m arrow is the
-///   *editor's* minimum and disappears from a moving car.  A road too short
-///   for the full 5 m shortens the stencil (never below 2.4 m) instead of
-///   dropping it.
-/// * **The placement.**  The tip stands `tip_gap` (13 m) back from the lane's
-///   end — the junction edge — so a queue forms behind the arrow rather than on
-///   it, and the arrow sits in front of the crosswalk band, never on it.
-///
-/// A lane that carries no legal movement gets no arrow at all: painting a
-/// phantom straight on an approach that leads nowhere is exactly the lie a
-/// marking must never tell.
-///
-/// # The frame and the fill
-///
-/// The lateral axis is the *left* normal, which is the frame the stencil
-/// tables are authored against: positive `lateral` is the driver's left, so a
-/// right-turn stencil's head (authored at negative `lateral`) lands on the
-/// driver's right, the side [`crate::spec::classify_movement`] calls a right
-/// turn.  The outline is **ear-clipped**, never fanned: a GB arrow is concave
-/// at the shaft-head junction and a fan emits triangles outside the polygon —
-/// the "white blob" failure.  [`crate::math::triangulate`] also normalises the
-/// winding, so mirrored and unmirrored stencils face the same way.  The
-/// stencil follows the crowned surface, so it neither floats at the crown nor
-/// buries its tail in the gutter.
-pub(super) fn drive_arrow(builder: &mut MeshBuilder, lane: &Lane, spec: &JunctionSpec) {
-    if lane.allowed.is_empty() {
-        return;
-    }
+/// A GB stencil follows the lane's own height and travel direction. In the
+/// X/Z ground plane positive lateral is the driver's right. Avoid adding a
+/// second miniature crown on top of the lane centre line.
+pub(super) fn drive_arrow(
+    builder: &mut MeshBuilder,
+    lane: &Lane,
+    spec: &JunctionSpec,
+    upstream: f32,
+) {
     let total = lane.path.length();
-    let length = spec.arrow.footprint.min(total - spec.arrow.tip_gap - 1.5);
+    let length = spec
+        .arrow
+        .footprint
+        .min(total - spec.arrow.tip_gap - upstream.max(1.5));
     if length < 2.4 {
         return;
     }
-    // Millimetres to metres, along the stencil's own axis, at the reserved
-    // footprint's scale.
     let scale = length / ARROW_LENGTH_MM;
     let tail = total - spec.arrow.tip_gap - length;
-    let surface = Carriageway::on_path(lane.path.clone(), lane.width.max(0.5) * 0.5);
     for outline in crate::spec::arrow_polygons(&lane.allowed) {
-        if outline.len() < 3 {
-            continue;
-        }
         let ring: Vec<Vec2> = outline
             .iter()
             .map(|(lateral, forward)| Vec2::new(lateral * scale, forward * scale))
             .collect();
+        let points: Vec<_> = ring
+            .iter()
+            .map(|p| {
+                lane.path
+                    .offset_at(tail + p.y, p.x, super::level::PAINT + 0.002)
+            })
+            .collect();
         for [i, j, k] in crate::math::triangulate(&ring) {
-            let point = |index: usize| {
-                let (lateral, forward) = outline[index];
-                let station = tail + forward * scale;
-                surface.point(station, lateral * scale, super::level::PAINT + 0.002)
-            };
-            builder.tri_flat("marking.white", point(i), point(j), point(k), None);
+            builder.tri_flat("marking.white", points[i], points[j], points[k], None);
         }
     }
 }
@@ -970,7 +990,7 @@ pub(super) fn widening_markings(road: &Road, builder: &mut MeshBuilder, spec: &J
     // The line stands where the motor lanes ended before the widening, so it is
     // drawn on the carriageway as it was, not moved out with the kerb.
     let mut fixed = Carriageway::for_road(road, spec);
-    fixed.widen = Default::default();
+    fixed.widen_from = road.section.half_carriageway() + 0.1;
     let edge = road.section.half_carriageway();
     for approach in approaches(road, spec) {
         let w = road.widen[usize::from(approach.outward > 0.0)];

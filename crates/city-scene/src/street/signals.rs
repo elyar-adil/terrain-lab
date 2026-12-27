@@ -77,6 +77,16 @@ pub fn signal_axis(bearing: Vec2) -> &'static str {
 /// line plus a metre, laterally out on the footway, and its housing is built
 /// along the road axis with the lens face pointing back at the queue.
 pub(super) fn build_signals(network: &Network, builder: &mut MeshBuilder) -> Vec<SignalRig> {
+    signal_rigs(network, Some(builder))
+}
+
+/// The same approach groups as the meshes, without building a whole city's
+/// signal furniture just to run traffic outside the visible district.
+pub fn signal_plan(network: &Network) -> Vec<SignalRig> {
+    signal_rigs(network, None)
+}
+
+fn signal_rigs(network: &Network, mut builder: Option<&mut MeshBuilder>) -> Vec<SignalRig> {
     let spec = &network.spec;
     let mut rigs = Vec::new();
     for junction in &network.junctions {
@@ -111,6 +121,17 @@ pub(super) fn build_signals(network: &Network, builder: &mut MeshBuilder) -> Vec
             // The head faces back down the approach, at the queue.
             let facing = tangent * -into;
             let axis = signal_axis(facing);
+            let mut rig = SignalRig {
+                id: format!("signal/{}/{}", junction.node, port.road),
+                junction: junction.node,
+                road: port.road,
+                axis,
+                lamps: vec![],
+            };
+            let Some(builder) = builder.as_deref_mut() else {
+                rigs.push(rig);
+                continue;
+            };
             let foot = Vec3::new(base.x, super::WALK_Y, base.z);
             builder.tube(
                 "signal.body",
@@ -189,13 +210,8 @@ pub(super) fn build_signals(network: &Network, builder: &mut MeshBuilder) -> Vec
                     position: [centre.x, centre.y, centre.z],
                 });
             }
-            rigs.push(SignalRig {
-                id: format!("signal/{}/{}", junction.node, port.road),
-                junction: junction.node,
-                road: port.road,
-                axis,
-                lamps,
-            });
+            rig.lamps = lamps;
+            rigs.push(rig);
         }
     }
     rigs

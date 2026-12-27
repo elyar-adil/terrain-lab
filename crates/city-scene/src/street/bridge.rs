@@ -3,92 +3,89 @@
 
 use crate::math::{Vec2, Vec3};
 use crate::mesh::{GroupStyle, MeshBuilder};
-use crate::network::Road;
+use crate::network::{Network, Road};
 use worldgen_core::hash::cell01;
 
-use super::{Carriageway, offset_path, sweep};
+use super::Carriageway;
+
+const CAP_HEIGHT: f32 = 0.85;
+const EDGE_INSET: f32 = 0.3;
+
+/// A continuous raked wall along each deck edge, with a flat seat for the
+/// lamp flange. Both faces and the cap follow the same stations on grades.
+fn parapets(surface: &Carriageway, b: &mut MeshBuilder) {
+    let run = surface.stations(0., surface.length, 5.);
+    for side in [-1., 1.] {
+        let edge = side * (surface.half - EDGE_INSET);
+        let section = |s| {
+            let y = surface.point(s, edge, CAP_HEIGHT).y;
+            let at = |off, top| {
+                let mut p = surface.point(s, edge + off, -0.02);
+                if top {
+                    p.y = y;
+                }
+                p
+            };
+            [
+                at(-0.26, false),
+                at(-0.20, true),
+                at(0.20, true),
+                at(0.26, false),
+            ]
+        };
+        let mut prev = section(0.);
+        b.quad("bridge.concrete", prev[3], prev[2], prev[1], prev[0], None);
+        for s in run.iter().copied().skip(1) {
+            let next = section(s);
+            for i in 0..3 {
+                b.quad(
+                    "bridge.concrete",
+                    prev[i],
+                    prev[i + 1],
+                    next[i + 1],
+                    next[i],
+                    None,
+                );
+            }
+            prev = next;
+        }
+        b.quad("bridge.concrete", prev[0], prev[1], prev[2], prev[3], None);
+    }
+}
 
 /// Parapets, piers and abutments for an elevated road.
 ///
 /// The previous renderer lifted a bridge ribbon six metres and left it floating.
 /// A viaduct without a deck edge and piers reads as a road pasted onto the sky,
 /// which is worse than not drawing the bridge at all.
-pub(super) fn bridge_structure(road: &Road, builder: &mut MeshBuilder) {
+pub(super) fn bridge_structure(network: &Network, road: &Road, builder: &mut MeshBuilder) {
     if road.layer == 0 {
         return;
     }
-    let path = road.carriageway.clone();
     declare_materials(builder);
-    let length = path.length();
+    let length = road.carriageway.length();
     if length < 4.0 {
         return;
     }
-    let surface = Carriageway::on_path(path, road.half_width());
-    let half = road.half_width();
-    // Parapet: a capping ribbon plus its full-height face on both sides.
-    for side in [-1.0_f32, 1.0] {
-        let edge = side * (half - 0.3);
-        let cap = offset_path(&surface, edge);
-        builder.ribbon(
-            "bridge.concrete",
-            &cap,
-            -0.18,
-            0.18,
-            0.0,
-            length,
-            0.85,
-            None,
-        );
-        sweep(
-            builder,
-            "bridge.concrete",
-            &Carriageway::on_path(cap, 0.2),
-            -0.18,
-            0.18,
-            0.0,
-            length,
-            0.85,
-        );
-    }
+    let surface = Carriageway::for_road(road, &network.spec);
+    parapets(&surface, builder);
     if road.bridge {
-        river_bridge(road, &surface, length, builder);
+        river_bridge(network, road, &surface, length, builder);
         return;
     }
-    // Piers every 28 m, skipping any that would land in the carriageway of
-    // another road — the same avoidance the source kernel applies.
-    let mut station = 14.0;
-    while station < length - 12.0 {
-        let (position, tangent) = surface.path.sample(station);
-        let top = position.y - road.deck_thickness;
-        if top > 1.2 {
-            let height = top;
-            let normal = tangent.left_normal();
-            let base = crate::math::Vec3::new(
-                position.x - normal.x * 0.7,
-                0.0,
-                position.z - normal.y * 0.7,
-            );
-            let top_point = crate::math::Vec3::new(
-                position.x - normal.x * 0.7,
-                height,
-                position.z - normal.y * 0.7,
-            );
-            builder.tube("bridge.concrete", base, top_point, 0.7, 0.6, 6, None);
-            // Pier cap, spread to carry the deck.
-            let cap_a = crate::math::Vec3::new(
-                position.x - normal.x * 1.1,
-                height,
-                position.z - normal.y * 1.1,
-            );
-            let cap_b = crate::math::Vec3::new(
-                position.x + normal.x * 1.1,
-                height,
-                position.z + normal.y * 1.1,
-            );
-            builder.tube("bridge.concrete", cap_a, cap_b, 0.6, 0.6, 4, None);
-        }
-        station += 28.0;
+    // Close the flat soffit at the exact stations of the pavement skirt.
+    let underside = |s, u| surface.point(s, u, -road.deck_thickness);
+    for pair in surface.stations(0., length, 14.).windows(2) {
+        builder.quad(
+            "bridge.concrete",
+            underside(pair[0], -surface.half),
+            underside(pair[1], -surface.half),
+            underside(pair[1], surface.half),
+            underside(pair[0], surface.half),
+            None,
+        );
     }
+    super::viaduct::piers(network, road, &surface, road.deck_thickness, builder);
 }
 
 const STONE: [f32; 3] = [0.60, 0.56, 0.50];
@@ -108,15 +105,15 @@ const PAINTS: [[f32; 3]; 5] = [
 ];
 
 fn declare_materials(builder: &mut MeshBuilder) {
-    builder.style(
-        STONE_M,
-        GroupStyle {
-            cast_shadow: false,
-            receive_shadow: true,
-            alpha_cutout: false,
-            dynamic: false,
-        },
-    );
+    for key in [STONE_M, STEEL_M, "bridge.concrete"] {
+        builder.style(
+            key,
+            GroupStyle {
+                cast_shadow: true,
+                ..Default::default()
+            },
+        );
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -226,7 +223,13 @@ pub fn river_girder_depth(deck_thickness: f32) -> f32 {
 /// A deck over water. Kind, colour and proportions come from a hash of where the
 /// bridge is and how long it is, so a city has a mix of structures and the same
 /// seed always gives the same ones.
-fn river_bridge(road: &Road, surface: &Carriageway, length: f32, builder: &mut MeshBuilder) {
+fn river_bridge(
+    network: &Network,
+    road: &Road,
+    surface: &Carriageway,
+    length: f32,
+    builder: &mut MeshBuilder,
+) {
     let half = road.half_width();
     let depth = river_girder_depth(road.deck_thickness);
     let start = surface.path.sample(0.0).0;
@@ -384,32 +387,25 @@ fn river_bridge(road: &Road, surface: &Carriageway, length: f32, builder: &mut M
         st += 24.0;
     }
     // Lamp posts on the parapet, arms reaching over the carriageway.
-    let lamp_h = if kind == Kind::Truss { 6.5 } else { 8.0 };
-    let post = [0.34, 0.36, 0.38];
+    let lamp = crate::furniture::RoadLamp {
+        height: if kind == Kind::Truss { 6.5 } else { 8.0 },
+        reach: 1.8,
+        double: false,
+    };
+    let higher: Vec<_> = network
+        .roads
+        .iter()
+        .filter(|r| r.layer > road.layer)
+        .collect();
     let mut st = 10.0;
     while st < length - 6.0 {
         for sgn in [-1.0_f32, 1.0] {
-            let base = surface.point(st, sgn * (half - 0.3), 0.85);
-            let n = surface.path.sample(st).1.left_normal();
-            let top = Vec3::new(base.x, base.y + lamp_h, base.z);
-            builder.tube(STEEL_M, base, top, 0.11, 0.07, 6, Some(post));
-            let arm = Vec3::new(
-                top.x - n.x * sgn * 1.8,
-                top.y + 0.35,
-                top.z - n.y * sgn * 1.8,
-            );
-            tube(builder, STEEL_M, top, arm, 0.05, post);
-            cuboid(
-                builder,
-                STEEL_M,
-                Vec2::new(arm.x, arm.z),
-                arm.y - 0.12,
-                arm.y + 0.02,
-                0.9,
-                0.35,
-                yaw_at(st),
-                [0.95, 0.93, 0.80],
-            );
+            let base = surface.point(st, sgn * (half - EDGE_INSET), CAP_HEIGHT);
+            let inward = surface.path.tangent_at(st).left_normal() * -sgn;
+            if crate::furniture::clears_decks(higher.iter().copied(), base, lamp.height, lamp.reach)
+            {
+                lamp.build(builder, STEEL_M, base, inward, true);
+            }
         }
         st += 22.0;
     }
@@ -845,5 +841,83 @@ fn river_bridge(road: &Road, surface: &Carriageway, length: f32, builder: &mut M
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::math::Path;
+
+    #[test]
+    fn parapet_faces_rise_from_the_deck_along_the_grade() {
+        let mut b = MeshBuilder::new();
+        let road = Carriageway::on_path(
+            Path::new(vec![Vec3::new(0., 2., 0.), Vec3::new(30., 3.5, 0.)]),
+            6.,
+        );
+        parapets(&road, &mut b);
+        let scene = b.build();
+        let m = &scene.meshes[0];
+        let mut faces = [0.; 2];
+        for (xyz, normals) in m.positions.chunks_exact(12).zip(m.normals.chunks_exact(12)) {
+            let n = &normals[..3];
+            if n[2].abs() < 0.9 {
+                continue;
+            }
+            let depth = |p: &[f32]| p[1] - 2. - p[0] * 0.05;
+            assert!((depth(xyz) - depth(&xyz[3..])).abs() > 0.84);
+            faces[usize::from(n[2] > 0.)] += xyz[6] - xyz[0];
+        }
+        assert_eq!(faces, [60., 60.]);
+    }
+
+    #[test]
+    fn overpass_bearings_touch_the_soffit_and_piers_avoid_the_street() {
+        let city = urban::generate_modern_chinese_city(urban::ModernChinaSpec {
+            radius_km: 0.5,
+            seed: 42,
+            ..Default::default()
+        });
+        let mut net = crate::scene::derive_city(&city);
+        net.junctions.clear();
+        let mut deck = net.roads[0].clone();
+        deck.layer = 1;
+        deck.bridge = false;
+        deck.class = urban::ModernRoadClass::Collector;
+        deck.section = urban::cross_section(deck.class);
+        deck.oneway = false;
+        deck.widen = Default::default();
+        deck.carriageway = Path::new(vec![Vec3::new(0., 7., 0.), Vec3::new(112., 7., 0.)]);
+        deck.deck_thickness = 1.25;
+        let mut lower = deck.clone();
+        lower.id = deck.id + 1;
+        lower.layer = 0;
+        lower.centreline = Path::flat(vec![Vec2::new(42., -30.), Vec2::new(42., 30.)]);
+        let excluded = lower.half_width() + lower.section.sidewalk_metres;
+        net.roads = vec![lower];
+        let mut builder = MeshBuilder::new();
+        bridge_structure(&net, &deck, &mut builder);
+        let scene = builder.build();
+        let mesh = |mat| scene.meshes.iter().find(|m| m.material == mat).unwrap();
+        let soffit = 7. - deck.deck_thickness;
+        let bearing = mesh(STEEL_M);
+        let pier = mesh("viaduct.concrete");
+        let ys = |m: &crate::mesh::MeshGroup| {
+            m.positions
+                .chunks_exact(3)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), p| {
+                    (a.min(p[1]), b.max(p[1]))
+                })
+        };
+        assert_eq!(ys(pier).1, ys(bearing).0);
+        assert!(ys(bearing).1 >= soffit && ys(bearing).1 < soffit + 0.1);
+        let feet = pier
+            .positions
+            .chunks_exact(3)
+            .filter(|p| p[1] < 0.)
+            .collect::<Vec<_>>();
+        assert!(!feet.is_empty());
+        assert!(feet.iter().all(|p| (p[0] - 42.).abs() > excluded));
     }
 }
