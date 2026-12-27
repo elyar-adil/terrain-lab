@@ -345,8 +345,37 @@ impl Architecture {
 
 /// A design of a given kind.
 pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
+    design_from(kind, rng, marque, false)
+}
+
+/// The mass-market three-box version of a saloon. It shares the body and
+/// chassis generator with the rest of the range, but always has a separate
+/// boot, four passenger doors, projector lamps and a conventional grille.
+pub(super) fn fleet_saloon(rng: &mut Rng, marque: &Marque) -> Spec {
+    let trim = Marque {
+        grille: Mouth::Frame,
+        grille_kind: GrilleKind::Slats(4),
+        bright: true,
+        head: HeadStyle::Projector,
+        tail: TailStyle::Cluster,
+        black_roof: false,
+        head_bar: false,
+        head_extra: 0,
+        tail_notch: false,
+        ..*marque
+    };
+    design_from(Kind::Saloon, rng, &trim, true)
+}
+
+fn design_from(kind: Kind, rng: &mut Rng, marque: &Marque, three_box: bool) -> Spec {
     use Kind::*;
-    let arch = Architecture::of(kind, rng);
+    let mut arch = Architecture::of(kind, rng);
+    if three_box {
+        arch.roof = Roof::Notch;
+        arch.doors = Doors::Four;
+        arch.pillarless = false;
+        arch.wrapped = false;
+    }
     // What is left of the kind once the architecture is drawn is its trade:
     // a van is fitted out as cheaply as a van is, whatever its shape.
     let shape = kind;
@@ -363,7 +392,7 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         (_, Hood::None) => 0.6,
         (Fastback | Sports, _) => 0.5,
         _ => 0.32,
-    });
+    }) && !three_box;
 
     // --- proportions, from the architecture ---------------------------------
     let length = match arch.size {
@@ -404,7 +433,14 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         Stance::Tall if shape == Mpv => -0.006,
         Stance::Tall => 0.026,
     } + rng.range(-0.012, 0.012);
-    // The underside of the body stands a quarter of the way up the wheel: a
+    // Taxi and family saloon tyres are typically 620–655 mm overall.
+    // Keep the larger diameters for raised crossovers and commercial vans.
+    let wheel_r = match arch.stance {
+        Stance::Car if three_box => 0.318 + (wheel_r - 0.345) * 0.36,
+        Stance::Car => wheel_r.min(0.336),
+        _ => wheel_r,
+    };
+    // The underside of the body stands about halfway up the tyre radius: a
     // little more for what is meant to leave the road.
     let sill = wheel_r
         * match arch.stance {
@@ -439,7 +475,9 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
     let blunt = small || arch.hood == Hood::None;
     let face = (
         (if blunt { 0.16_f32 } else { 0.30 }).min(front_overhang - room),
-        (if small || shape == Van {
+        (if arch.roof == Roof::Square {
+            0.100_f32
+        } else if small || arch.roof == Roof::Hatch {
             0.13_f32
         } else {
             0.22
@@ -451,6 +489,7 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
     // Heights of the shoulder line: cowl, nose, rear deck. A taller car's
     // shoulder is higher; a low one's lower.
     let cowl = rng.range(0.955, 1.0) + (roof - 1.45) * 0.50;
+    let cowl = if three_box { cowl - 0.047 } else { cowl };
     let nose_top = cowl
         - match arch.hood {
             Hood::Long => rng.range(0.19, 0.26),
@@ -458,12 +497,14 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
             // One box: the nose is hardly below the screen's foot.
             Hood::None => rng.range(0.10, 0.17),
         };
+    let nose_top = if three_box { cowl - 0.152 } else { nose_top };
     let deck = cowl
         + match arch.roof {
             Roof::Notch => rng.range(0.00, 0.04),
             Roof::Fast => rng.range(0.02, 0.07),
             _ => rng.range(0.01, 0.04),
         };
+    let deck = if three_box { cowl + 0.079 } else { deck };
     let tail_top = deck
         - match arch.roof {
             Roof::Notch | Roof::Fast => rng.range(0.05, 0.08),
@@ -477,6 +518,11 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         Hood::None => nose - rng.range(0.30, 0.46),
     }
     .min(nose - 0.30);
+    let front_foot = if three_box {
+        half_base - 0.245
+    } else {
+        front_foot
+    };
     let front_head = front_foot
         - match (arch.stance, arch.hood) {
             (_, Hood::None) if shape == Van => rng.range(0.50, 0.62),
@@ -491,30 +537,48 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
             (Stance::Raised, _) => rng.range(0.70, 0.84),
             (Stance::Tall, _) => rng.range(0.62, 0.78),
         } * if small { 0.72 } else { 1.0 };
+    let front_head = if three_box {
+        front_foot - 0.79
+    } else {
+        front_head
+    };
     // And where the roof ends follows from the tail.
     let rear_foot = tail
         + match arch.roof {
-            Roof::Notch => rng.range(0.38, 0.60),
+            Roof::Notch => rng.range(0.28, 0.39),
             Roof::Fast => rng.range(0.10, 0.34),
-            Roof::Hatch => rng.range(0.07, 0.13),
-            Roof::Square => rng.range(0.04, 0.10),
+            // The lower seal meets the tailgate. A separate horizontal
+            // deck here would put a second boot below an upright rear pane.
+            Roof::Hatch => rng.range(0.012, 0.036),
+            Roof::Square => rng.range(0.006, 0.016),
         };
+    let rear_foot = if three_box { tail + 0.323 } else { rear_foot };
     let rear_head = rear_foot
         + match arch.roof {
-            Roof::Notch => rng.range(0.78, 1.00),
+            Roof::Notch => rng.range(0.79, 0.94),
             Roof::Fast if arch.stance == Stance::Low => rng.range(1.05, 1.35),
             Roof::Fast => rng.range(0.95, 1.25),
             Roof::Hatch => rng.range(0.36, 0.62),
-            Roof::Square if shape == Van => rng.range(0.07, 0.10),
+            Roof::Square if shape == Van => rng.range(0.13, 0.18),
             Roof::Square if arch.stance == Stance::Car => rng.range(0.32, 0.56),
             Roof::Square => rng.range(0.18, 0.38),
         } * if small { 0.6 } else { 1.0 };
-    // People sit in the back. Where there are doors for them the roof holds
-    // its height over their heads, which are a little ahead of the rear axle,
-    // and only then falls: the rear glass's head is never ahead of them. (A
-    // fast roof takes some of that room, as fast roofs do.)
+    let rear_head = if three_box {
+        -half_base + 0.392
+    } else {
+        rear_head
+    };
+    // On a three-box car the rear passengers sit ahead of the rear axle.
+    // Leaving only a hand's breadth here turns the backlight almost vertical.
     let rear_head = if arch.doors != Doors::Two {
-        rear_head.min(-half_base + if arch.roof == Roof::Fast { 0.34 } else { 0.12 })
+        rear_head.min(
+            -half_base
+                + match arch.roof {
+                    Roof::Fast => 0.63,
+                    Roof::Notch => 0.61,
+                    _ => 0.12,
+                },
+        )
     } else {
         rear_head
     };
@@ -524,6 +588,7 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
             - match (arch.size, arch.stance) {
                 (Size::Micro, _) => 0.75,
                 (_, Stance::Low) => 0.55,
+                (_, Stance::Car) if matches!(arch.roof, Roof::Fast | Roof::Notch) => 1.05,
                 _ => 1.25,
             },
     );
@@ -614,9 +679,18 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
     // On a tall, blunt face (a runabout's, a one-box car's) the lamps do not
     // sit at the very top of it: they come down toward its middle.
     let drop = ((nose_top - sill - 0.50) * 0.45).max(0.0);
-    let head = Wing {
-        y: (head.y.0 - drop, head.y.1 - drop),
-        ..head
+    let head = if three_box {
+        Wing {
+            s: (0.495, 0.285),
+            y: (-0.112, -0.052),
+            h: (0.151, 0.089),
+            r: 0.019,
+        }
+    } else {
+        Wing {
+            y: (head.y.0 - drop, head.y.1 - drop),
+            ..head
+        }
     };
     // What a make's headlamps are besides a wing. With a second tier the
     // wing is only the running light, and is drawn slim.
@@ -654,6 +728,12 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
     };
     let face_h = tail_top - sill;
     let tail_lamp = match tail_style {
+        TailStyle::Cluster if three_box => Wing {
+            s: (rng.range(0.331, 0.365), rng.range(0.21, 0.26)),
+            y: (-0.14, -0.072),
+            h: (0.079, 0.197),
+            r: 0.021,
+        },
         TailStyle::Stack => {
             // Upright lamps up the corners of a tailgate.
             let h = rng.range(0.26, 0.36);
@@ -746,6 +826,31 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         }
     };
 
+    // A shallow trapezoidal grille leaves a full-width bumper between
+    // the headlamps and the lower opening, with space for the front plate.
+    let (grille, intake) = if three_box {
+        (
+            Some(Grille {
+                half: (0.49, 0.407),
+                y: (-0.21, -0.035),
+                r: 0.017,
+                kind: GrilleKind::Slats(3),
+                bright: true,
+                twin: false,
+            }),
+            Grille {
+                half: (0.552, 0.64),
+                y: (0.040, 0.152),
+                r: 0.023,
+                kind: GrilleKind::Slats(3),
+                bright: false,
+                twin: false,
+            },
+        )
+    } else {
+        (grille, intake)
+    };
+
     // --- wheels ------------------------------------------------------------
     // The rim fills more of a sporting car's wheel, less of a van's.
     // The tyre: how much of the wheel is rim and how much rubber follows from
@@ -835,6 +940,26 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         sport_brakes: matches!(kind, Fastback) && rng.chance(0.7) || rng.chance(0.15),
     };
 
+    let (tyre, rim) = if three_box {
+        (
+            Tyre {
+                width: 0.205,
+                rim_r: 0.209,
+                tread: Tread::Touring,
+            },
+            Rim {
+                style: RimStyle::Split,
+                spokes: 5,
+                twist: 0.,
+                two_tone: false,
+                sport_brakes: false,
+                ..rim
+            },
+        )
+    } else {
+        (tyre, rim)
+    };
+
     // --- mirrors and trim ----------------------------------------------------
     let mirror = if kind == Van {
         Mirror {
@@ -877,7 +1002,7 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
             rng.range(2.0, 3.2)
         },
     };
-    let style = Style {
+    let mut style = Style {
         // A cabin is a good deal narrower than the body it stands on: the
         // roof some two thirds of the car's width, less on a low car.
         tumble: if boxy {
@@ -932,6 +1057,30 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         nose: face_of(rng, true),
         tail: face_of(rng, false),
     };
+    // Limit the amount of sheet metal displaced around the wheels.
+    // The arch lip is modelled separately from the broader haunch.
+    style.hip *= 0.62;
+    style.flare *= 0.68;
+    style.hollow *= 0.75;
+    style.waist *= 0.65;
+    if three_box {
+        style.crown = 0.07;
+        style.bonnet = 0.004;
+        style.barrel = 0.035;
+        style.hip = 0.013;
+        style.flare = 0.011;
+        style.crease = 0.006;
+        style.tumble = rng.range(0.256, 0.285);
+        style.crease_drop = rng.range(0.095, 0.124);
+        style.wedge = 0.052;
+        style.waist_rise = 0.056;
+        style.spoiler = 0.013;
+        style.tail.flow = rng.range(3.5, 4.2);
+        style.tail.lean = 0.092;
+        style.tail.square = rng.range(2.8, 3.5);
+        style.tail.sweep = 0.32;
+        style.taper.1 = rng.range(0.081, 0.112);
+    }
     let four_doors = arch.doors != Doors::Two;
     Spec {
         top,
@@ -945,12 +1094,12 @@ pub(super) fn design_of(kind: Kind, rng: &mut Rng, marque: &Marque) -> Spec {
         roof_rails: (matches!(kind, Suv | Crossover | Mpv) || shape == Wagon) && rng.chance(0.6),
         boot,
         cladding,
-        glass_roof: kind != Van && rng.chance(if electric { 0.7 } else { 0.3 }),
+        glass_roof: !three_box && kind != Van && rng.chance(if electric { 0.7 } else { 0.3 }),
         bright_trim: kind != Van && rng.chance(0.5),
         electric,
         exhausts: if electric {
             0
-        } else if matches!(kind, Van | Hatchback) {
+        } else if three_box || matches!(kind, Van | Hatchback) {
             1
         } else {
             rng.count(1, 2)

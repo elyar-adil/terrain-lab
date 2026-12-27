@@ -474,7 +474,7 @@ fn rim(builder: &mut MeshBuilder, key: &dyn Fn(&str) -> String, hub: &Hub, spec:
     let valve = hub.at(0.3, rr - 0.030, half * 0.42);
     lathe(
         builder,
-        &key("trim"),
+        &key("wheel"),
         valve,
         (hub.axis * 0.9 - hub.radial(0.3) * 0.4).normalized_or_up(),
         &[
@@ -490,9 +490,10 @@ fn rim(builder: &mut MeshBuilder, key: &dyn Fn(&str) -> String, hub: &Hub, spec:
     // The brake: a disc on its bell, and the caliper over it.
     let disc_r = rr * if rim.sport_brakes { 0.90 } else { 0.76 };
     let plane = face_out - dish.max(0.0) - 0.045;
+    // Recessed iron is much darker than the polished face of the alloy.
     lathe(
         builder,
-        &key("chrome"),
+        &key("trim"),
         hub.centre,
         hub.axis,
         &[
@@ -508,11 +509,9 @@ fn rim(builder: &mut MeshBuilder, key: &dyn Fn(&str) -> String, hub: &Hub, spec:
         48,
         true,
     );
-    let grip = if rim.sport_brakes {
-        key("lamp.rear")
-    } else {
-        key("trim")
-    };
+    // Calipers are bolted to the upright. They must never illuminate when
+    // the brakes are applied or the running lights turn on.
+    let grip = key("trim");
     let (low, high) = (disc_r * 0.62, (disc_r + 0.014).min(rr - 0.034));
     let (a, b) = (plane - 0.02, plane + 0.034);
     let span = if rim.sport_brakes {
@@ -548,10 +547,14 @@ fn rim(builder: &mut MeshBuilder, key: &dyn Fn(&str) -> String, hub: &Hub, spec:
     }
 }
 
+pub(super) fn half_track(spec:&Spec)->f32 {
+    spec.width * 0.5 - spec.tyre.width * 0.5 + spec.style.hip * 0.5 - 0.027
+}
+
 /// Four wheels.
 pub(super) fn build(builder: &mut MeshBuilder, spec: &Spec, key: &dyn Fn(&str) -> String) {
     let r = spec.wheel_r;
-    let track = spec.width * 0.5 - spec.tyre.width * 0.5 + spec.style.hip * 0.5 - 0.012;
+    let track = half_track(spec);
     for x in [-spec.wheelbase * 0.5, spec.wheelbase * 0.5] {
         for side in [-1.0_f32, 1.0] {
             let hub = Hub {
@@ -569,7 +572,7 @@ pub(super) fn build(builder: &mut MeshBuilder, spec: &Spec, key: &dyn Fn(&str) -
 pub(super) fn build_far(builder: &mut MeshBuilder, spec: &Spec, key: &str) {
     let r = spec.wheel_r;
     let half = spec.tyre.width * 0.5;
-    let track = spec.width * 0.5 - half + spec.style.hip * 0.5 - 0.012;
+    let track = half_track(spec);
     for x in [-spec.wheelbase * 0.5, spec.wheelbase * 0.5] {
         for side in [-1.0_f32, 1.0] {
             lathe(

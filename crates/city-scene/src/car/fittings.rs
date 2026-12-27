@@ -6,7 +6,7 @@ use crate::model::{bar, soft_block};
 
 use super::form::{ARCH_GAP, Form};
 use super::label;
-use super::parts::{cap, grid, lathe, round_and, sd_box, slab, wall};
+use super::parts::{cap, grid, lathe, round_and, sd_box, slab, sweep, wall};
 use super::surface::{Soup, Vert};
 
 /// A door mirror, built in its own frame (x forward, y up, z out from the
@@ -148,6 +148,61 @@ fn mirror(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -> String, 
     );
 }
 
+/// Park the arm on the lower frit and follow the curved glass with the blade.
+/// A lamp's wrapped coordinate would put the spindle on the tail panel.
+fn rear_wiper(builder: &mut MeshBuilder, soup: &Soup, form: &Form, trim: &str) {
+    let glass = soup.take(&|t| {
+        matches!(t.label, label::SCREEN | label::FRIT) && t.centre().x < form.spec.cabin[1] + 0.03
+    });
+    let Some(low) = glass
+        .tris
+        .iter()
+        .flat_map(|t| t.v.iter())
+        .filter(|v| v.p.z.abs() < 0.10)
+        .map(|v| v.p.y)
+        .min_by(f32::total_cmp)
+    else {
+        return;
+    };
+    let on = |z, rise| glass.locate(&|_| true, &|p| (p.z, p.y), (z, low + rise));
+    let reach = (form.spec.width * 0.25).min(0.46);
+    let blade = |t: f32| on(reach * (0.22 + 0.78 * t), 0.054 + 0.014 * t);
+    let Some(pivot) = on(0.0, 0.019) else {
+        return;
+    };
+    let Some(points) = (0..=10)
+        .map(|i| blade(i as f32 / 10.0))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    let joint = points[5];
+    lathe(
+        builder,
+        trim,
+        pivot.p,
+        pivot.n,
+        &[
+            (0.0, 0.030),
+            (0.018, 0.028),
+            (0.022, 0.020),
+            (0.022, -0.004),
+        ],
+        16,
+        true,
+    );
+    bar(
+        builder,
+        trim,
+        pivot.p + pivot.n * 0.020,
+        joint.p + joint.n * 0.016,
+        0.012,
+        0.008,
+        8,
+    );
+    sweep(builder, trim, &points, 0.008, 0.007, 0.007, 8);
+}
+
 pub(super) fn build(
     builder: &mut MeshBuilder,
     soup: &Soup,
@@ -276,17 +331,37 @@ pub(super) fn build(
             }
         }
     }
-    // The aerial: a fin at the back of the roof.
-    let fin = rear_head + 0.14;
-    soft_block(
-        builder,
-        &key("body"),
-        Vec3::new(fin, form.top(fin) + 0.040, 0.0),
-        Vec3::new(0.078, 0.014, 0.0),
-        Vec3::new(-0.018, 0.028, 0.0),
-        Vec3::new(0.0, 0.0, 0.021),
-        2.2,
-    );
+    // The aerial rises from a gasket curved to the roof. A fin tapers
+    // toward the windscreen and has a thicker heel at its trailing edge.
+    let fin = rear_head + 0.122;
+    let root = |x: f32| form.top(x) + 0.022 * form.cabin(x);
+    let profile = [
+        (-0.073, 0.001, 0.001),
+        (-0.063, 0.040, 0.019),
+        (-0.045, 0.055, 0.023),
+        (-0.022, 0.050, 0.024),
+        (0.025, 0.028, 0.021),
+        (0.074, 0.009, 0.014),
+        (0.086, 0.002, 0.001),
+    ];
+    let rings: Vec<Vec<Vec3>> = profile
+        .iter()
+        .map(|&(dx, height, half)| {
+            let x = fin + dx;
+            (0..16)
+                .map(|k| {
+                    let angle = std::f32::consts::TAU * k as f32 / 16.;
+                    let t = 0.5 + 0.5 * angle.sin();
+                    Vec3::new(
+                        x,
+                        root(x) + (height + 0.009) * t - 0.009,
+                        half * angle.cos() * (1.24 - 0.83 * t),
+                    )
+                })
+                .collect()
+        })
+        .collect();
+    Soup::from_rings(&rings, label::BODY).emit(builder, &key("body"), 0., &|_| true);
     // The third brake light, inside the head of the rear glass.
     let lamp = rear_head + 0.03;
     soft_block(
@@ -298,24 +373,24 @@ pub(super) fn build(
         Vec3::new(0.0, 0.0, 0.13),
         4.0,
     );
-    // A tailgate has a wiper of its own, parked along the foot of its glass.
     if !spec.boot {
-        let low = form.belt(spec.cabin[0]) + 0.058;
-        let rear = soup.take(&|t| t.centre().x < 0.0 && t.centre().z >= 0.0);
-        let on = |s: f32, y: f32| rear.locate(&|_| true, &|p| form.unwrap(false, p), (s, y));
-        if let (Some(pivot), Some(tip)) = (on(0.004, low - 0.02), on(0.30, low + 0.035)) {
-            let (a, b) = (pivot.p + pivot.n * 0.016, tip.p + tip.n * 0.012);
-            let (a, b) = (Vec3::new(a.x, a.y, 0.0), b);
-            bar(builder, &key("trim"), a, b, 0.008, 0.005, 6);
-            lathe(
-                builder,
-                &key("trim"),
-                a - pivot.n * 0.016,
-                pivot.n,
-                &[(0.0, 0.024), (0.014, 0.022), (0.017, 0.0)],
-                12,
-                true,
-            );
+        rear_wiper(builder, soup, form, &key("trim"));
+        // A grip above the plate recess, clear of the badge and any light bar.
+        let height = form.rear_plate_y() + 0.141;
+        if spec.tail_bar.is_none() && height + 0.020 < form.face_top(false) - 0.077 {
+            let panel = soup.take(&|t| t.label == label::BODY && t.centre().x < 0.0);
+            if let Some(at) = panel.locate(&|_| true, &|p| (p.z, p.y), (0.0, height)) {
+                let up = Vec3::new(at.n.y, -at.n.x, 0.0).normalized_or_up();
+                soft_block(
+                    builder,
+                    &key("trim"),
+                    at.p + at.n * 0.009,
+                    -at.n * 0.020,
+                    up * 0.017,
+                    Vec3::new(0.0, 0.0, if spec.sliding { 0.121 } else { 0.155 }),
+                    3.8,
+                );
+            }
         }
     }
     // Where the exhaust comes out: a bright-framed outlet let into the
@@ -330,7 +405,7 @@ pub(super) fn build(
         let place = (form.face_half(false) * 0.56, form.floor(form.tail) + 0.105);
         let here = valance.take(&|t| t.centre().z * side >= 0.0);
         let found = here.locate(&|_| true, &|p| form.unwrap(false, p), place);
-        if let (Some(at), true) = (found, spec.rows < 3) {
+        if let (Some(at), true) = (found, spec.rows < 3 && spec.exhausts > 1) {
             let normal = Vec3::new(at.n.x, at.n.y * 0.3, 0.0).normalized_or_up();
             let up = Vec3::new(-normal.y, normal.x, 0.0) * if normal.x >= 0.0 { 1.0 } else { -1.0 };
             let across = Vec3::new(0.0, 0.0, 1.0);

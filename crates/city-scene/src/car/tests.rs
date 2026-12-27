@@ -19,7 +19,7 @@ fn extent(scene: &crate::mesh::SceneGeometry, key: &str) -> ([f32; 3], [f32; 3])
 
 #[test]
 fn every_design_is_a_car_sized_car_standing_on_its_wheels() {
-    for fleet in [1_u64, 77, 20_240_607] {
+    for fleet in [1_u64, 77, 284_735, 20_240_607] {
         let mut builder = MeshBuilder::new();
         build_prototypes(&mut builder, fleet);
         let scene = builder.build();
@@ -27,7 +27,12 @@ fn every_design_is_a_car_sized_car_standing_on_its_wheels() {
             let name = format!("fleet {fleet} design {variant}");
             // Length along +X (placed with `yaw_along_x`), width over the mirrors.
             let (lo, hi) = extent(&scene, &car_key("body", variant));
-            let (length, width, height) = (hi[0] - lo[0], hi[2] - lo[2], hi[1]);
+            let spec = fleet_design(fleet, variant);
+            // The distant shell retains the whole roof, including a dark
+            // sunroof or contrasting trim, without rails or aerial.
+            let (flo, fhi) = extent(&scene, &car_key("far.body", variant));
+            let height = fhi[1];
+            let (length, width) = (hi[0] - lo[0], hi[2] - lo[2]);
             assert!((2.8..5.3).contains(&length), "{name} is {length:.2} m long");
             assert!((1.45..2.35).contains(&width), "{name} is {width:.2} m wide");
             assert!(
@@ -52,7 +57,25 @@ fn every_design_is_a_car_sized_car_standing_on_its_wheels() {
             // The seats are inside the roof, and the far model is the same size.
             let (_, ihi) = extent(&scene, &car_key("interior", variant));
             assert!(ihi[1] < height, "{name}'s interior comes through its roof");
-            let (flo, fhi) = extent(&scene, &car_key("far.body", variant));
+            for part in ["glass", "far.glass"] {
+                let panes = scene
+                    .meshes
+                    .iter()
+                    .find(|m| m.material == car_key(part, variant))
+                    .unwrap();
+                for span in [spec.cabin[0]..spec.cabin[1], spec.cabin[2]..spec.cabin[3]] {
+                    assert!(
+                        panes
+                            .positions
+                            .chunks_exact(3)
+                            .any(|p| span.contains(&p[0]) && p[2].abs() < 0.25),
+                        "{name} has a blocked screen in {part} at {span:?}"
+                    );
+                }
+            }
+            let footprint = dimensions(fleet, variant);
+            assert!((flo[0] + footprint.tail).abs() < 0.045, "{name} tail");
+            assert!((fhi[0] - footprint.nose).abs() < 0.045, "{name} nose");
             assert!(
                 (fhi[0] - flo[0] - length).abs() < 0.1,
                 "{name}: far model length"
@@ -140,5 +163,51 @@ fn a_placed_car_is_one_design_in_every_part() {
     let variant = car_variant_at(12.0, -40.0);
     for (key, _) in &parts {
         assert_eq!(key.contains('~'), variant > 0, "{key}");
+    }
+}
+
+#[test]
+fn upright_van_glass_meets_the_tailgate_instead_of_a_boot_deck() {
+    for fleet in 0..80 {
+        let van = fleet_design(fleet, 3);
+        let [foot, head, _, _] = van.cabin;
+        let outer = van.top[0].0 - van.face.1 * (1. + van.style.tail.proud);
+        assert!(van.sliding && !van.boot);
+        assert!((0.0..0.02).contains(&(foot - van.top[0].0)));
+        assert!((0.09..0.135).contains(&(foot - outer)));
+        assert!(head > foot + 0.10);
+    }
+}
+
+#[test]
+fn rear_doors_reach_the_arch_and_the_b_pillar_splits_passenger_space() {
+    for fleet in 0..80_u64 {
+        for variant in 0..CAR_VARIANTS {
+            let spec = fleet_design(fleet, variant);
+            if !spec.four_doors || spec.sliding {
+                continue;
+            }
+            let lines = form::lines_of(&spec);
+            let front = lines.front_door - lines.b_pillar;
+            let rear = lines.b_pillar - lines.rear_door;
+            assert!(
+                (0.80..1.05).contains(&(rear / front)),
+                "{fleet}/{variant}: {rear}/{front}"
+            );
+            let axle = spec.wheelbase * 0.5;
+            assert!(lines.rear_door + axle < 0.15);
+            assert!(lines.front_door <= axle - spec.wheel_r - form::ARCH_GAP);
+            assert!(lines.b_pillar > spec.cabin[0] && lines.b_pillar < spec.cabin[3]);
+            if variant == 0 {
+                let radius = spec.wheel_r;
+                assert!((0.30..0.333).contains(&radius));
+                assert!((0.091..0.124).contains(&(radius - spec.tyre.rim_r)));
+                let form = Form::new(&spec);
+                let y = form.floor(form.nose) + spec.intake.y.1;
+                assert!(form.face_top(true) + spec.grille.unwrap().y.0 - y > 0.15);
+                assert!(spec.cabin[0] - form.tail > 0.25);
+                assert!(spec.cabin[1] - spec.cabin[0] > 0.69);
+            }
+        }
     }
 }

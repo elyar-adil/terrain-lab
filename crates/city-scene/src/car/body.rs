@@ -8,7 +8,7 @@
 //! neighbour along one shared edge.
 use crate::math::Vec3;
 use crate::mesh::MeshBuilder;
-use crate::model::{skin_cut, skin_lifted};
+use crate::model::skin_lifted;
 
 use super::form::{ARCH_GAP, Form, ROOF, ROOF_RAIL, SIDE_GLASS, Shell, lines_of, stations};
 use super::label;
@@ -16,10 +16,10 @@ use super::parts::{round_and, sd_box, smoothstep};
 use super::surface::Soup;
 
 /// Half the width of a shut line, and its depth.
-const SEAM_HALF_M: f32 = 0.0030;
+const SEAM_HALF_M: f32 = 0.0023;
 const SEAM_DEEP_M: f32 = 0.0045;
 
-/// Is this quad of the far shell glazing? Side glass between the pillars, a
+/// Is this quad of the lining glazing? Side glass between the pillars, a
 /// windscreen and a rear glass between the roof rails.
 fn glazed(form: &Form, shell: &Shell, i: usize, k: usize) -> bool {
     let spec = form.spec;
@@ -39,19 +39,56 @@ fn glazed(form: &Form, shell: &Shell, i: usize, k: usize) -> bool {
     side || screen || rear
 }
 
-/// The far model: the same outline in a few hundred triangles.
+/// The far model keeps the wheel openings and glass silhouette. A closed
+/// flank would hide the upper halves of the tyres at the model switch.
 pub(super) fn build_far(builder: &mut MeshBuilder, form: &Form, body: &str, glass: &str) {
-    let xs: Vec<f32> = (0..=18)
+    let spec = form.spec;
+    let axle = spec.wheelbase * 0.5;
+    let [rear_foot, rear_head, front_head, front_foot] = spec.cabin;
+    let pillar = lines_of(spec).b_pillar;
+    let mut xs: Vec<f32> = (0..=18)
         .map(|k| form.tail + (form.nose - form.tail) * k as f32 / 18.0)
+        .chain(spec.cabin)
+        .chain([-axle, axle, pillar, (rear_foot + rear_head) * 0.5])
         .collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.005);
     let shell = Shell::new(form, xs, 3);
-    let closed = shell.closed(form);
-    let ends = shell.face_rings();
-    let is_glass = |i: usize, k: usize| {
-        i >= ends && i - ends < shell.xs.len() - 1 && glazed(form, &shell, i - ends, k)
+    let mut soup = shell_soup(form, &shell);
+    let painted = |l| l == label::BODY;
+    soup.cut(
+        &|p| {
+            let distance = form.to_axle(p.x, p.y, axle.copysign(p.x));
+            (distance - spec.wheel_r - ARCH_GAP).max(spec.width * 0.5 - 0.42 - p.z.abs())
+        },
+        &painted,
+        label::ARCH,
+    );
+    let side_glass = |p: Vec3| {
+        let (foot, (_, head)) = form.glass(p.x);
+        (foot + 0.015 - p.y)
+            .max(p.y - head + 0.026)
+            .max(p.x - front_foot + 0.14)
+            .max(rear_foot + (rear_head - rear_foot) * 0.45 - p.x)
+            .max(0.045 - (p.x - pillar).abs())
     };
-    skin_cut(builder, body, &closed, |i, k| !is_glass(i, k));
-    skin_lifted(builder, glass, &closed, -0.004, is_glass);
+    soup.cut(&side_glass, &painted, label::GLASS);
+    for (from, to) in [(rear_foot, rear_head), (front_head, front_foot)] {
+        let edge = (to - from).min(0.32) * 0.10;
+        soup.cut(
+            &|p| {
+                let (_, (half, _)) = form.glass(p.x);
+                (from + edge - p.x)
+                    .max(p.x - to + edge)
+                    .max(form.belt(p.x) + 0.035 - p.y)
+                    .max(p.z.abs() - half + 0.035)
+            },
+            &painted,
+            label::GLASS,
+        );
+    }
+    soup.emit(builder, body, 0., &|t| t.label == label::BODY);
+    soup.emit(builder, glass, 0., &|t| t.label == label::GLASS);
 }
 
 /// The shell with everything cut into it, drawn; returned for the fittings to
@@ -62,7 +99,7 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
     let [rear_foot, rear_head, front_head, front_foot] = spec.cabin;
     let half_base = spec.wheelbase * 0.5;
     let arch = spec.wheel_r + ARCH_GAP;
-    let shell = Shell::new(form, stations(form, 0.052, &[]), 1);
+    let shell = Shell::new(form, stations(form, 0.052, &spec.cabin), 1);
     let mut soup = shell_soup(form, &shell);
     let body = |l: u8| l == label::BODY;
     sculpt(&mut soup, form);
@@ -97,32 +134,35 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
 
     // --- glass.
     let side_front = front_head + (front_foot - front_head) * 0.80;
-    let side_rear = rear_head - (rear_head - rear_foot) * 0.72;
+    let side_rear = rear_head - (rear_head - rear_foot) * if spec.boot { 0.53 } else { 0.72 };
+    let window_base = |x: f32| {
+        let rear = ((lines.b_pillar - x) / (lines.b_pillar - side_rear).max(0.1)).clamp(0., 1.);
+        let kick = if spec.boot { 0.043 } else { 0.034 } * rear.powi(3);
+        form.glass(x).0 + 0.008 + kick
+    };
+    let rear_cut = |p: Vec3| {
+        let span = (window_base(lines.rear_door) - p.y).max(0.);
+        lines.rear_door
+            + if spec.sliding {
+                0.
+            } else {
+                0.30 * span + 0.12 * span * span
+            }
+    };
     let side_glass = |p: Vec3| {
         let (foot, (_, head)) = form.glass(p.x);
         round_and(
             &[
-                foot + 0.008 - p.y,
+                window_base(p.x) - p.y,
                 p.y - (head - 0.026),
                 p.x - side_front,
-                side_rear - p.x,
+                side_rear + (p.y - foot) * 0.56 - p.x,
             ],
             0.035,
         )
     };
     soup.cut(&side_glass, &body, label::GLASS);
     soup.cut(&|p| side_glass(p) - 0.013, &body, label::SURROUND);
-    // A roof in black over the body's colour: everything above the glass's head.
-    if spec.black_roof {
-        soup.cut(
-            &|p| {
-                let (_, (_, head)) = form.glass(p.x);
-                (head - 0.012 - p.y).max(0.3 - form.cabin(p.x))
-            },
-            &body,
-            label::BLACK,
-        );
-    }
     // Pillars: black over the glass, as they are now.
     let glass = |l: u8| l == label::GLASS;
     if !spec.pillarless {
@@ -133,11 +173,7 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         );
     }
     if !spec.boot && lines.rear_door + 0.03 > side_rear + 0.12 {
-        soup.cut(
-            &|p| (p.x - lines.rear_door - 0.03).abs() - 0.04,
-            &glass,
-            label::BLACK,
-        );
+        soup.cut(&|p| (p.x - rear_cut(p)).abs() - 0.04, &glass, label::BLACK);
     }
     // The fixed quarter lights: a slim bar divides each from the glass that
     // winds down, ahead of the front door's and behind the rear door's.
@@ -149,11 +185,7 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         );
     }
     if spec.boot && lines.rear_door + 0.02 > side_rear + 0.10 {
-        soup.cut(
-            &|p| (p.x - lines.rear_door - 0.02).abs() - 0.013,
-            &glass,
-            label::BLACK,
-        );
+        soup.cut(&|p| (p.x - rear_cut(p)).abs() - 0.013, &glass, label::BLACK);
     }
     if spec.mirror.on_sail {
         soup.cut(&|p| side_front - 0.13 - p.x, &glass, label::BLACK);
@@ -166,8 +198,9 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         } else {
             (rear_foot, rear_head)
         };
-        let low = form.top(foot_x) + 0.022;
-        let high = form.top(head_x) - 0.032;
+        let backlight = !front && spec.boot;
+        let low = form.top(foot_x) + if backlight { 0.032 } else { 0.022 };
+        let high = form.top(head_x) - if backlight { 0.040 } else { 0.032 };
         let corner = ((high - low) * 0.25).min(0.05);
         move |p: Vec3| {
             let (_, (head, _)) = form.glass(p.x);
@@ -176,7 +209,17 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
             } else {
                 p.x - (head_x + 0.03)
             };
-            round_and(&[p.z.abs() - (head - 0.030), low - p.y, p.y - high], corner).max(zone)
+            let inset = if backlight { 0.056 } else { 0.030 };
+            let bow = 0.028 * (p.z / head.max(0.1)).powi(2);
+            round_and(
+                &[
+                    p.z.abs() - (head - inset),
+                    low + bow * 0.42 - p.y,
+                    p.y + bow - high,
+                ],
+                corner,
+            )
+            .max(zone)
         }
     };
     let roof_glass = |p: Vec3| {
@@ -209,6 +252,18 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         );
         soup.rename(label::SEAM_NEW, label::SCREEN);
         soup.cut(&|p| field(p) - 0.006, &body, label::BLACK);
+    }
+    // A contrasting roof is paint on the metal remaining after the glass
+    // is cut. Applying it earlier painted over the screens and sunroof.
+    if spec.black_roof {
+        soup.cut(
+            &|p| {
+                let (_, (_, head)) = form.glass(p.x);
+                (head - 0.012 - p.y).max(0.3 - form.cabin(p.x))
+            },
+            &body,
+            label::BLACK,
+        );
     }
     // Pillars blacked out: the glass reads as one band round the car, and
     // the roof stands on it as if on nothing.
@@ -243,10 +298,13 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
     );
 
     // The valance under the rear bumper, where the pipes come out.
-    let valance = (0.0, form.floor(form.tail) + 0.10);
-    let valance_half = (form.face_half(false) * 0.80, 0.105);
+    let valance = (0.0, form.floor(form.tail) + 0.059);
+    let valance_half = (form.face_half(false) * 0.88, 0.077);
     soup.cut(
-        &|p| sd_box(valance, valance_half, (p.z, p.y), 0.03).max(p.x - form.tail - 0.2),
+        &|p| {
+            sd_box(valance, valance_half, (p.z, p.y + 0.055 * p.z * p.z), 0.063)
+                .max(p.x - form.tail - 0.2)
+        },
         &body,
         label::BLACK,
     );
@@ -272,12 +330,20 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         soup.rename(label::SEAM_NEW, label::SEAM);
     };
     let sill_line = |x: f32| lower(x) + 0.014;
-    let below_glass = |p: Vec3| p.y - form.glass(p.x).0;
+    let below_glass = |p: Vec3| (p.y - window_base(p.x)).max(flank(p));
+    let split = |p: Vec3| {
+        lines.b_pillar
+            + if spec.sliding {
+                0.0
+            } else {
+                0.052 * (p.y - 0.63).powi(2) - 0.034 * (p.y - 0.63)
+            }
+    };
     let front_door = |p: Vec3| {
         round_and(
             &[
-                p.x - lines.front_door,
-                lines.b_pillar - p.x,
+                p.x - lines.front_door + 0.038 * (p.y - 0.67).powi(2),
+                split(p) - p.x,
                 sill_line(p.x) - p.y,
             ],
             0.03,
@@ -286,8 +352,8 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
     let rear_door = |p: Vec3| {
         round_and(
             &[
-                p.x - lines.b_pillar,
-                lines.rear_door - p.x,
+                p.x - split(p),
+                rear_cut(p) - p.x,
                 sill_line(p.x) - p.y,
                 arch + 0.045 - from_axle(p, -half_base),
             ],
@@ -320,18 +386,17 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
     };
     seam(&mut soup, &bonnet, &above_floor);
     // The boot lid, or the tailgate: down the back to the bumper.
-    let sill_rear = form.floor(form.tail) + 0.31;
+    let sill_rear = form.boot_sill();
     let lid_from = if spec.boot {
         lines.boot
     } else {
         rear_head + 0.03
     };
-    let lid_inset = if spec.boot { 0.10 } else { 0.07 };
     let lid = |p: Vec3| {
         round_and(
             &[
                 p.x - lid_from,
-                p.z.abs() - (form.half_width(p.x.max(form.tail + 0.25)) - lid_inset),
+                p.z.abs() - form.lid_half(p),
                 sill_rear - p.y,
             ],
             0.05,
@@ -351,14 +416,22 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
             form.wing_x(front, wing.s.1 - 0.012),
             form.face_top(front) + wing.y.1 - wing.h.1 * 0.3,
         );
-        let angle = 0.50_f32;
+        let angle = if front { 0.61_f32 } else { 0.84_f32 };
         let to = (
             toward * (half_base + arch * angle.cos()),
             spec.wheel_r + arch * angle.sin(),
         );
         let (dx, dy) = (to.0 - from.0, to.1 - from.1);
         let length = (dx * dx + dy * dy).sqrt().max(1.0e-3);
-        let across = move |p: Vec3| ((p.x - from.0) * dy - (p.y - from.1) * dx) / length;
+        let across = move |p: Vec3| {
+            let t = (((p.x - from.0) * dx + (p.y - from.1) * dy) / length.powi(2)).clamp(0., 1.);
+            let sweep = if front {
+                0.
+            } else {
+                0.16 * length * t * (1. - t)
+            };
+            ((p.x - from.0) * dy - (p.y - from.1) * dx) / length - sweep
+        };
         let along = move |p: Vec3| {
             let t = ((p.x - from.0) * dx + (p.y - from.1) * dy) / length;
             (-t).max(t - length).max(flank(p))
@@ -434,8 +507,12 @@ pub(super) fn build(builder: &mut MeshBuilder, form: &Form, key: &dyn Fn(&str) -
         // Nor behind either screen, however upright it stands.
         let x = inner.mid_x(i);
         let screen = stretch >= ROOF_RAIL && (x < rear_head + 0.03 || x > front_head - 0.03);
+        let overhead = spec.glass_roof
+            && stretch >= ROOF_RAIL
+            && (rear_head + 0.08..front_head - 0.04).contains(&x);
         stretch >= 2
             && !screen
+            && !overhead
             && !glazed(form, &inner, i, k)
             && (stretch >= SIDE_GLASS - 1 || nearest_axle(at) > arch + 0.16)
     });
@@ -455,7 +532,10 @@ fn sculpt(soup: &mut Soup, form: &Form) {
     let length = form.nose - form.tail;
     let front_foot = spec.cabin[3];
     // A ridge of height `a` and half-width `w` about the zero of `f`.
-    let ridge = |f: f32, a: f32, w: f32| a * (1.0 - f.abs() / w).max(0.0).powi(2);
+    let ridge = |f: f32, a: f32, w: f32| {
+        let u = (f / w).clamp(-1., 1.);
+        a * (1. - u * u).powi(3)
+    };
     let flank = |p: Vec3| {
         smoothstep(
             form.half_width(p.x) - 0.20,
@@ -548,7 +628,7 @@ fn sculpt(soup: &mut Soup, form: &Form) {
         (&|p| from_axle(p) - arch - 0.035, 0.035),
     ];
     for (line, wide) in lines {
-        for level in [-1.0, 0.0, 1.0] {
+        for level in [-1.0, -0.45, 0.0, 0.45, 1.0] {
             // Only where there is relief to carry.
             soup.score_in(&|p| line(p) - level * wide, &|t| {
                 let c = t.centre();
@@ -558,6 +638,27 @@ fn sculpt(soup: &mut Soup, form: &Form) {
         }
     }
     soup.emboss(&all, &relief);
+    let h = form.rear_plate_y();
+    let (half, slope, depth) = if spec.boot {
+        (0.348, 0.38, 0.029)
+    } else if spec.sliding {
+        (0.317, 0.035, 0.021)
+    } else {
+        (0.375, 0.18, 0.026)
+    };
+    let pocket = |p: Vec3| {
+        sd_box(
+            (0., h),
+            (half + (p.y - h) * slope, 0.126),
+            (p.z, p.y),
+            0.034,
+        )
+        .max(p.x - form.tail + 0.02)
+    };
+    for d in [0.0, 0.018, 0.036] {
+        soup.score_in(&|p| pocket(p) + d, &|t| t.centre().x < form.tail + 0.075);
+    }
+    soup.emboss(&all, &|p| -depth * smoothstep(0.0, 0.036, -pocket(p)));
 }
 
 /// The closed shell as a surface. A face is nearly flat and square to the
@@ -608,7 +709,32 @@ fn shell_soup(form: &Form, shell: &Shell) -> Soup {
                 .collect()
         })
         .collect();
-    Soup::from_grid(&rows, true, label::BODY)
+    let mut skin = Soup::from_grid(&rows, true, label::BODY);
+    // Cut the bumper shelf at constant height. Its former sampling on
+    // concentric rings produced a wavy highlight from one lamp to the other.
+    let start = form.boot_sill() - 0.084;
+    let span = 0.077;
+    let ratio = if form.spec.boot { 0.137 } else { 0.21 };
+    for fraction in [0., 0.25, 0.5, 0.75, 1.] {
+        skin.score_in(&|p| p.y - start - span * fraction, &|tri| {
+            tri.v.iter().any(|v| v.p.x < form.tail)
+        });
+    }
+    for v in skin.tris.iter_mut().flat_map(|tri| &mut tri.v) {
+        let offset = form.tail - v.p.x;
+        if offset <= 0. || v.p.y <= start {
+            continue;
+        }
+        let t = ((v.p.y - start) / span).min(1.);
+        let k = ratio * t * t * (3. - 2. * t);
+        let slope = ratio * 6. * t * (1. - t) / span;
+        v.p.x += k * offset;
+        // Inverse transpose of x' = x + k(y) * (tail - x).
+        let n = v.n;
+        v.n = Vec3::new(n.x, n.y * (1. - k) - n.x * slope * offset, n.z * (1. - k))
+            .normalized_or_up();
+    }
+    skin
 }
 
 /// Where the door handles are: the station of each, front door then rear.

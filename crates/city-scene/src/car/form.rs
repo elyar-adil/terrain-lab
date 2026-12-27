@@ -208,11 +208,22 @@ pub(super) struct Lines {
 pub(super) fn lines_of(spec: &Spec) -> Lines {
     let [rear_foot, rear_head, front_head, front_foot] = spec.cabin;
     let arch = spec.wheel_r + ARCH_GAP;
+    let axle = spec.wheelbase * 0.5;
+    let front_door = (front_foot - 0.08).min(axle - arch - 0.050);
+    // A rear door wraps over the arch at belt height and pinches in at the
+    // sill. Referencing the roof header here made a steep C pillar move
+    // the handle and door cut forward by as much as half a metre.
+    let rear_door = -axle + if spec.sliding { arch + 0.035 } else { 0.055 };
+    let b_pillar = if spec.four_doors {
+        let share = if spec.sliding { 0.50 } else { 0.472 };
+        rear_door + (front_door - rear_door) * share
+    } else {
+        (rear_head + front_head) * 0.5 - 0.12
+    };
     Lines {
-        front_door: (front_foot - 0.10).min(spec.wheelbase * 0.5 - arch - 0.07),
-        // A two-door car's doors are long ones.
-        b_pillar: (rear_head + front_head) * 0.5 + if spec.four_doors { 0.12 } else { -0.12 },
-        rear_door: (rear_head + 0.10).max(-spec.wheelbase * 0.5 + spec.wheel_r * 0.4),
+        front_door,
+        b_pillar,
+        rear_door,
         boot: rear_foot - 0.07,
     }
 }
@@ -261,10 +272,10 @@ impl<'a> Form<'a> {
         let style = &spec.style;
         let peak = (rear_head + front_head) * 0.5 + (front_head - rear_head) * 0.5 * style.peak;
         let (rear, front) = (deck(rear_foot), deck(front_foot));
-        let head = spec.roof - style.crown * 0.18;
-        // The roof is carried higher to the rear glass than to the screen:
-        // there are heads under it there.
-        let back = spec.roof - style.crown * 0.10;
+        // Keep a distinct header over each screen. A saloon sweeps down
+        // toward its boot while a sliding-door van needs full rear headroom.
+        let head = spec.roof - style.crown * 0.30;
+        let back = spec.roof - style.crown * if spec.boot { 0.55 } else { 0.18 };
         // How far up a screen its guiding point stands: low, and the screen
         // bows into the roof; high, and it runs straight to an edge.
         let screen = 0.38 + 0.16 * (style.bow - 1.25);
@@ -277,9 +288,9 @@ impl<'a> Form<'a> {
                 // Each head is set a little high, by as much as the curve
                 // falls short of it: the roof is at its height there, and
                 // turns into the screen over a radius, not at a corner.
-                (rear_head, back + (back - rear) * (1.0 - screen) / 5.0),
-                (peak, spec.roof + style.crown * 0.45),
-                (front_head, head + (head - front) * (1.0 - screen) / 5.0),
+                (rear_head, back + (back - rear) * (1.0 - screen) * 0.095),
+                (peak, spec.roof + style.crown * 0.32),
+                (front_head, head + (head - front) * (1.0 - screen) * 0.12),
                 part((front_foot, front), (front_head, head), screen),
                 (front_foot, front),
             ],
@@ -346,7 +357,12 @@ impl<'a> Form<'a> {
         let front = 1.0 - ((self.nose - x).max(0.0) / 0.9).min(1.0);
         let rear = 1.0 - ((x - self.tail).max(0.0) / 1.2).min(1.0);
         let (nose, tail) = self.spec.style.taper;
-        self.spec.width * 0.5 * (1.0 - nose * front.powf(2.2) - tail * rear.powf(2.0))
+        // Carry the wing almost straight past the tyre. The bumper itself
+        // supplies the final corner radius, especially on a square tailgate.
+        let tail_draw = if self.spec.boot { 0.69 } else { 0.45 };
+        self.spec.width
+            * 0.5
+            * (1.0 - nose * 0.72 * front.powf(2.8) - tail * tail_draw * rear.powf(2.8))
     }
     /// How far the flank swells here over a wheel: all of it at an axle, nothing
     /// between them.
@@ -402,7 +418,7 @@ impl<'a> Form<'a> {
         );
         let style = &self.spec.style;
         let deck = belt + 0.012;
-        let roof_half = self.spec.width * 0.5 - style.tumble;
+        let roof_half = self.spec.width * 0.5 - style.tumble * 0.82;
         let lerp = |a: f32, b: f32| a + (b - a) * g;
         // The body is not a slab. Its side is a barrel: widest a little above
         // its middle, leaning in to the shoulder above and under to the sill
@@ -416,7 +432,8 @@ impl<'a> Form<'a> {
         // bonnet and the boot it turns in at the shoulder and rises to the
         // crown along the middle of the car.
         let crown = top - deck;
-        let shoulder = wide - style.shoulder - barrel * 0.5;
+        let rise = (crown - self.deck_crown(x)).max(0.);
+        let shoulder = wide - style.shoulder * 0.66 - barrel * 0.30;
         // The top of the section is the same four points whatever stands on
         // the body here. Over the bonnet and the boot they lie on one arc
         // across the car. Under the cabin the first is the foot of the side
@@ -428,47 +445,68 @@ impl<'a> Form<'a> {
         // drawn in toward both screens, with round corners.
         let [rear_foot, _, _, front_foot] = self.spec.cabin;
         let along = ((x - rear_foot) / (front_foot - rear_foot).max(0.1)).clamp(0.0, 1.0);
-        let drawn = 0.10 * (2.0 * along - 0.95).abs().powf(2.2);
-        let roof_z = (roof_half - drawn).min(wide - 0.16);
-        let head_z = lerp(shoulder - 0.14, roof_z);
+        let drawn = 0.047 * (2.0 * along - 0.95).abs().powf(2.2);
+        let roof_z = (roof_half - drawn).min(shoulder - 0.086);
+        let head_z = lerp(shoulder - 0.082, roof_z);
         // The rail is a generous radius between the glass and the roof.
-        let rail_z = head_z - lerp(0.20, 0.17);
+        let rail_z = head_z - lerp(0.20, 0.13);
         let on_arc = |z: f32| 1.0 - (z / (shoulder - 0.06)).clamp(0.0, 1.0).powi(2);
         [
             (0.0, floor),
             (wide - 0.14 - waist, floor),
-            (wide - 0.040 - waist * 1.4 - barrel, floor + 0.070),
+            (wide - 0.035 - waist * 0.85 - barrel * 0.60, floor + 0.070),
             (
                 wide - barrel * 0.45 + hip * 0.6 - waist * 0.6,
                 floor + high * 0.30,
             ),
             (wide + hip, floor + high * 0.56),
-            (wide - barrel * 0.30 + hip * 0.5, belt - high * 0.17),
+            (wide - barrel * 0.16 + hip * 0.5, belt - high * 0.16),
             (shoulder, belt - 0.004),
-            (shoulder - lerp(0.06, 0.045), deck + lerp(0.0, 0.016)),
-            (head_z, deck + crown * lerp(on_arc(head_z), 0.86)),
-            (rail_z, deck + crown * lerp(on_arc(rail_z), 0.975)),
-            (0.0, lerp(top, top + 0.030)),
+            (shoulder - lerp(0.052, 0.033), deck + lerp(0.0, 0.010)),
+            (
+                head_z,
+                deck + self.deck_crown(x) * on_arc(head_z) + 0.89 * rise,
+            ),
+            (
+                rail_z,
+                deck + self.deck_crown(x) * on_arc(rail_z) + 0.995 * rise + 0.015 * g,
+            ),
+            (0.0, lerp(top, top + 0.022)),
         ]
     }
     /// The half-section at a station, as `(z, y)` from the middle of the floor,
     /// up the side and over to the middle of the roof.
     fn half_section(&self, x: f32, detail: usize) -> Vec<(f32, f32)> {
         let control = self.controls(x);
-        let at = |i: isize| control[i.clamp(0, control.len() as isize - 1) as usize];
+        let at = |i: isize| {
+            // Continue the spline across the centre using the mirrored
+            // rail. A repeated endpoint leaves a cusp in the highlight.
+            if i == control.len() as isize {
+                let (z, y) = control[control.len() - 2];
+                (-z, y)
+            } else {
+                control[i.max(0) as usize]
+            }
+        };
         let mut out = Vec::new();
         for (stretch, quads) in STRETCHES.iter().enumerate() {
             let quads = (quads / detail).max(1);
             let i = stretch as isize;
             let (p0, p1, p2, p3) = (at(i - 1), at(i), at(i + 1), at(i + 2));
+            // A pillar can be 40 cm tall beside a 12 mm glass seal.
+            // Space the knots by chord length so that the long span cannot
+            // bend the short one back over itself at the waist or roof rail.
+            let distance = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1).max(0.0001);
+            let (l, m, r) = (distance(p0, p1), distance(p1, p2), distance(p2, p3));
             for step in 0..quads {
                 let t = step as f32 / quads as f32;
                 let (t2, t3) = (t * t, t * t * t);
                 let spline = |a: f32, b: f32, c: f32, d: f32| {
-                    0.5 * (2.0 * b
-                        + (c - a) * t
-                        + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2
-                        + (3.0 * b - a - 3.0 * c + d) * t3)
+                    let left = ((b - a) * (m / l) * m + (c - b) * l) / (l + m);
+                    let right = ((c - b) * r + (d - c) * (m / r) * m) / (m + r);
+                    b + (c - b) * (3. * t2 - 2. * t3)
+                        + left * (t - 2. * t2 + t3)
+                        + right * (t3 - t2)
                 };
                 // Mostly the curve, held a little toward the chord: panels are
                 // fair, but the shoulder and the glass foot stay edges.
@@ -488,6 +526,37 @@ impl<'a> Form<'a> {
     /// measured down from.
     pub fn face_top(&self, front: bool) -> f32 {
         self.belt(if front { self.nose } else { self.tail })
+    }
+    pub fn boot_sill(&self) -> f32 {
+        if self.spec.boot {
+            (self.face_top(false) - 0.385).max(self.floor(self.tail) + 0.247)
+        } else {
+            self.floor(self.tail) + 0.31
+        }
+    }
+    /// The centre of the pressing in the boot lid or tailgate. The mount,
+    /// plate and surrounding metal all use the same height.
+    pub fn rear_plate_y(&self) -> f32 {
+        let lamp_low = self.face_top(false) + self.spec.tail.y.0 - self.spec.tail.h.0 * 0.5;
+        if self.spec.boot {
+            self.boot_sill() + 0.155
+        } else if self.spec.tail_style == TailStyle::Stack {
+            self.face_top(false) - 0.30
+        } else {
+            (lamp_low - 0.115).max(self.floor(self.tail) + 0.30)
+        }
+    }
+    /// Wrap the deck shut line into the tail lamps and around the narrow
+    /// number plate panel. The livery and brightwork follow this same press.
+    pub fn lid_half(&self, p: Vec3) -> f32 {
+        let outer = self.half_width(p.x.max(self.tail + 0.25));
+        if !self.spec.boot {
+            return outer - 0.07;
+        }
+        let upper = ((p.y - self.face_top(false) + 0.195) / 0.22).clamp(0.0, 1.0);
+        let inner = self.face_half(false)
+            * (0.535 + 0.095 * ((p.y - self.boot_sill()) / 0.21).clamp(0., 1.));
+        inner + (outer - 0.126 - inner) * upper * upper * (3.0 - 2.0 * upper)
     }
     /// Half the width of the car at an end's corners.
     pub fn face_half(&self, front: bool) -> f32 {
@@ -629,7 +698,9 @@ impl Shell {
             // runs into the nose and the wing round the corner without a
             // break in either line.
             let back = x - toward * 0.10;
-            let fall = (form.top(back) - form.top(x)) / 0.10;
+            // At a hatch the glass can begin within 10 cm of the last
+            // station. Continuing its slope here folds the tailgate over.
+            let fall = ((form.belt(back) - belt) / 0.10).clamp(-0.04, 0.18);
             let draw = (form.half_width(back) - form.half_width(x)) / 0.10;
             (1..=FACE_RINGS)
                 .map(|j| {
@@ -648,7 +719,11 @@ impl Shell {
                             // corners turn as the design's style has them;
                             // the chin is a hard edge.
                             let (y, z) = (mid + (p.y - mid) * scale, p.z * scale);
-                            let v = ((y - floor) / (belt - floor)).clamp(0.0, 1.0);
+                            // The bonnet has a crown. Measuring its upper radius
+                            // from the shoulder flattened the top few cm into a
+                            // vertical lip and folded the reflection back on itself.
+                            let deck = form.top(x);
+                            let v = ((y - floor) / (deck - floor)).clamp(0.0, 1.0);
                             let ease = |t: f32| {
                                 let t = t.clamp(0.0, 1.0);
                                 t * t * (3.0 - 2.0 * t)
@@ -670,12 +745,15 @@ impl Shell {
                             // ring by ring toward a point has.
                             let turn =
                                 |t: f32, n: f32| (1.0 - t.clamp(0.0, 1.0).powf(n)).powf(1.0 / n);
-                            let plan = turn(across, shape_of.square)
-                                * (1.0 - shape_of.sweep * across.powi(2) * 0.5);
+                            let front = toward > 0.0;
+                            let plan =
+                                turn(across, shape_of.square + if front { 0.9 } else { 1.8 })
+                                    * (1.0 - shape_of.sweep * across.powi(2) * 0.23);
                             let bumper = 0.34;
                             let up = ((v - bumper) / (1.0 - bumper)).max(0.0);
                             let rise = if v >= bumper {
-                                turn(up, shape_of.flow) * (1.0 - shape_of.lean * ease(up) * 0.55)
+                                turn(up, shape_of.flow + if front { 0.8 } else { 2.1 })
+                                    * (1.0 - shape_of.lean * ease(up) * 0.34)
                             } else {
                                 turn((bumper - v) / bumper, 3.2)
                                     * (1.0 - shape_of.chin * ease((bumper - v) / bumper) * 0.5)

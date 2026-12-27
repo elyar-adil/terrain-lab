@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::mesh::{GroupStyle, Instance, InstanceGroup, MeshBuilder, MeshGroup};
 
+pub(crate) mod attachments;
 mod body;
 mod design;
 mod fittings;
@@ -74,11 +75,11 @@ pub const CAR_VARIANTS: usize = 6;
 /// proportions of a Chinese street, so one city's fleet is not another's.
 const FLEET: [(Option<Kind>, f32); CAR_VARIANTS] = [
     (Some(Kind::Saloon), 0.20),
+    (Some(Kind::Suv), 0.17),
     (None, 0.17),
-    (None, 0.17),
-    (None, 0.16),
-    (None, 0.15),
-    (None, 0.15),
+    (Some(Kind::Van), 0.08),
+    (None, 0.18),
+    (Some(Kind::Saloon), 0.20),
 ];
 
 thread_local! {
@@ -93,8 +94,113 @@ fn registry(fleet: u64) -> f32 {
     (fleet.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 40) as f32 / (1u64 << 24) as f32
 }
 
+/// A provincial character and a city letter in the native plate atlas.
+pub(crate) fn plate_region(text: &str) -> Option<u8> {
+    let mut chars = text.chars();
+    let province = chars.next()?;
+    let letter = chars.next()?;
+    let province = "京沪渝新".chars().position(|c| c == province)?;
+    let letter = "ABCDEFGHJKLMNPQRSTUVWXYZ".chars().position(|c| c == letter)?;
+    chars.next().is_none().then_some((province * 24 + letter) as u8)
+}
+
+/// Identifiers are assigned exactly once. Rebuilding a district or warming
+/// up traffic must not change a moving car's shape, plate or upholstery.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VehicleIdentity {
+    pub variant: usize,
+    pub taxi: bool,
+    pub plate: [f32; 2],
+    tone: [f32; 3],
+}
+
+impl VehicleIdentity {
+    pub(crate) fn new(seed: u32, index: u32, x: f32, z: f32, taxi: bool, prefix: Option<u8>) -> Self {
+        // Coprime to 100000, so no two members of this fleet share digits.
+        let digits = (seed % 100000 + index.wrapping_mul(35731)) % 100000;
+        let number = (digits as f32 + 0.5) / 999999.;
+        let region = prefix.map_or_else(|| registry(seed as u64), |code| 1. + code as f32);
+        Self {
+            variant: if taxi { 0 } else { car_variant_at(x, z) },
+            taxi,
+            plate: [number, region],
+            tone: interior_tone(x, z),
+        }
+    }
+}
+
 /// How many makers a city's fleet is drawn from.
 const MAKERS: u64 = 3;
+
+/// Front/rear axle station, tyre rolling radius and half track in metres.
+/// Shared by the mesh builder and the interactive wheel animation.
+pub fn wheel_dimensions(fleet: u64, variant: usize) -> [f32;3] {
+    let spec=fleet_design(fleet,variant);
+    [spec.wheelbase*0.5,spec.wheel_r,wheels::half_track(&spec)]
+}
+
+/// Clearances from the origin of the chassis, in metres. The side mirrors
+/// are not part of the body width. Bumpers include the profile's overhang.
+#[derive(Debug, Clone, Copy)]
+pub struct Dimensions {
+    pub nose: f32,
+    pub tail: f32,
+    pub width: f32,
+    pub axle: f32,
+}
+
+pub fn dimensions(fleet: u64, variant: usize) -> Dimensions {
+    let spec = fleet_design(fleet, variant);
+    Dimensions {
+        nose: spec.top.last().unwrap().0 + spec.face.0 * (1. + spec.style.nose.proud),
+        tail: -spec.top.first().unwrap().0 + spec.face.1 * (1. + spec.style.tail.proud),
+        width: spec.width,
+        axle: spec.wheelbase * 0.5,
+    }
+}
+
+/// Project the lamps of the detailed design onto the sparse distant shell.
+/// This keeps both the height and spread of the lights across the LOD switch.
+pub fn distant_lamps(fleet:u64,variant:usize)->[[f32;4];2]{
+    let spec=fleet_design(fleet,variant);
+    let form=Form::new(&spec);
+    std::array::from_fn(|i|{
+        let front=i==0;
+        let wing=if front{spec.head}else{spec.tail};
+        let half=form.face_half(front);
+        let x=if front{form.nose}else{-form.tail};
+        [x-wing.s.1,form.face_top(front)+(wing.y.0+wing.y.1)*0.5,
+            half*wing.s.0,((wing.h.0+wing.h.1)*0.25).max(0.052)]
+    })
+}
+
+/// Beam origin on the positive-Z side, in local metres. Cache per design
+/// during scene upload. The lens is curved, so place the origin at the
+/// front of its housing and aim from the centre of its emitting elements.
+pub fn light_dimensions(fleet: u64, variant: usize) -> [f32; 3] {
+    let meshes = fleet_meshes(fleet);
+    let key = car_key("lamp.front", variant);
+    let mut front = 0.0_f32;
+    let (mut sy, mut sz, mut count) = (0., 0., 0.);
+    for mesh in meshes.iter().filter(|m| m.material == key) {
+        for p in mesh.positions.chunks_exact(3) {
+            // The white reversing light shares this material.
+            if p[0] > 0. && p[2] > 0.32 {
+                front = front.max(p[0]);
+                sy += p[1];
+                sz += p[2];
+                count += 1.;
+            }
+        }
+    }
+    if count > 0. {
+        [front + 0.055, sy / count, sz / count]
+    } else {
+        let spec = fleet_design(fleet, variant);
+        let &(x, y) = spec.top.last().unwrap();
+        [x + spec.face.0, y + spec.head.y.0, spec.width * 0.35]
+    }
+}
 
 /// The design of a variant of a fleet.
 fn fleet_design(fleet: u64, variant: usize) -> Spec {
@@ -108,6 +214,7 @@ fn fleet_design(fleet: u64, variant: usize) -> Spec {
             .wrapping_add(variant as u64 % MAKERS),
     );
     match FLEET[variant % CAR_VARIANTS].0 {
+        Some(Kind::Saloon) if variant == 0 => design::fleet_saloon(&mut design::Rng::new(seed), &marque),
         Some(kind) => design::design_of(kind, &mut design::Rng::new(seed), &marque),
         None => design::design(seed, &marque),
     }
@@ -239,7 +346,6 @@ fn instances_of(x: f32, y: f32, z: f32, yaw: f32, paint: [f32; 3]) -> Vec<(Strin
     let variant = car_variant_at(x, z);
     let tone = interior_tone(x, z);
     let fleet = FLEET_SEED.get();
-    let spec = fleet_design(fleet, variant);
     // Every car its own number, from where it stands.
     let number = worldgen_core::hash::avalanche01(
         0x9_1a7e,
@@ -248,6 +354,14 @@ fn instances_of(x: f32, y: f32, z: f32, yaw: f32, paint: [f32; 3]) -> Vec<(Strin
         5,
     );
     let plate = [number, registry(fleet)];
+    let spec = fleet_design(fleet,variant);
+    vehicle_parts(x, y, z, yaw, paint, VehicleIdentity { variant, tone, plate, taxi: false }, &spec)
+}
+
+fn vehicle_parts(
+    x: f32, y: f32, z: f32, yaw: f32, paint: [f32; 3], identity: VehicleIdentity,spec:&Spec,
+) -> Vec<(String, Instance)> {
+    let VehicleIdentity { variant, tone, plate, .. } = identity;
     NEAR_PARTS
         .iter()
         .chain(FAR_PARTS.iter())
@@ -260,7 +374,7 @@ fn instances_of(x: f32, y: f32, z: f32, yaw: f32, paint: [f32; 3]) -> Vec<(Strin
                     z,
                     yaw,
                     1.0,
-                    part_tint(part, &spec, paint, tone, plate),
+                    part_tint(part, spec, paint, tone, plate),
                 ),
             )
         })
@@ -284,7 +398,30 @@ pub fn add_car_to(
     yaw: f32,
     paint: [f32; 3],
 ) {
-    for (key, instance) in instances_of(x, y, z, yaw, paint) {
+    append_parts(groups, instances_of(x, y, z, yaw, paint));
+}
+
+pub(crate) fn add_vehicle_to(
+    groups: &mut Vec<InstanceGroup>, pose: &crate::traffic::AgentPose,
+    identity: VehicleIdentity, taxi_paint: [[u8; 3]; 2],
+) {
+    let mut paint = fleet_paint(pose.colour);
+    if identity.taxi {
+        // The two 8-bit sRGB values in each channel fit exactly into a
+        // float. Keep ordinary linear colours in 0..1. This allows cars
+        // with different liveries to share a prototype and a draw call.
+        for (channel, value) in paint.iter_mut().enumerate() {
+            *value = 65536. + taxi_paint[0][channel] as f32 * 256. + taxi_paint[1][channel] as f32;
+        }
+    }
+    let spec = fleet_design(FLEET_SEED.get(), identity.variant);
+    let mut parts=vehicle_parts(pose.x, pose.y, pose.z, pose.heading, paint, identity,&spec);
+    attachments::append(&mut parts,pose,identity,&spec);
+    append_parts(groups, parts);
+}
+
+fn append_parts(groups: &mut Vec<InstanceGroup>, parts: Vec<(String, Instance)>) {
+    for (key, instance) in parts {
         match groups.iter_mut().find(|group| group.key == key) {
             Some(group) => group.instances.push(instance),
             None => groups.push(InstanceGroup {
@@ -345,7 +482,28 @@ fn fleet_meshes(fleet: u64) -> Arc<Vec<MeshGroup>> {
         let spec = fleet_design(fleet, variant);
         build_design(&mut builder, &spec, &|part: &str| car_key(part, variant));
     }
-    let meshes = Arc::new(builder.build().meshes);
+    // Signed distances to the two colours of the fleet livery. Compute on
+    // the shared shell so CPU and GPU agree across the doors, corners and
+    // boot aperture. The same vehicle mesh also carries solid paint.
+    let mut meshes = builder.build().meshes;
+    let spec = fleet_design(fleet, 0);
+    let form = Form::new(&spec);
+    for mesh in meshes.iter_mut().filter(|m| matches!(m.material.as_str(), "car/body" | "car/far.body")) {
+        let mut uv = Vec::with_capacity(mesh.positions.len()/3*2);
+        for v in mesh.positions.chunks_exact(3) {
+            let p = crate::math::Vec3::new(v[0], v[1], v[2]);
+            // The lower vinyl meets the outer tips of both lamps.
+            let waist = p.y - form.belt(p.x) + 0.169 + 0.021 * p.x;
+            let lid = (form.tail + 0.119 - p.x)
+                .min(p.y - form.boot_sill()).min(form.lid_half(p) - p.z.abs());
+            // A continuous belt follows the door tops. Interpolating a
+            // min/max of several panel masks across sparse LOD triangles
+            // used to leave a yellow wedge through both doors.
+            uv.extend([waist.max(lid), waist]);
+        }
+        mesh.uvs = Some(uv);
+    }
+    let meshes = Arc::new(meshes);
     *built = Some((fleet, meshes.clone()));
     meshes
 }

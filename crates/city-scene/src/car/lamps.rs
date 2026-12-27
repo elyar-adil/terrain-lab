@@ -358,11 +358,11 @@ pub(super) fn cut(soup: &mut Soup, form: &Form) {
     // Reflectors low in the rear bumper, and a repeater on the wing if the
     // mirror does not carry it.
     let half = form.face_half(false);
-    let low = form.floor(form.tail) + 0.215;
+    let low = form.floor(form.tail) + 0.166;
     soup.cut(
         &|p: Vec3| {
             let (s, y) = form.unwrap(false, p);
-            sd_box((half * 0.80, low), (0.075, 0.013), (s, y), 0.008).max(p.x + 0.2)
+            sd_box((half * 0.756, low), (0.094, 0.019), (s, y - 0.086*(s-half*0.756)), 0.012).max(p.x + 0.2)
         },
         &body,
         label::REFLECT,
@@ -912,6 +912,24 @@ pub(super) fn build(
             );
         }
     }
+    if spec.boot {
+        let rear = soup.take(&|t| t.centre().x < form.tail + 0.04 && t.centre().z >= 0.0);
+        let mut trim = |height: f32, half: f32, radius: f32| {
+            let curve: Vec<_> = (-20i32..=20).filter_map(|i| {
+                let s = half * i.abs() as f32 / 20.0;
+                let mut v = rear.locate(&|_| true, &|p| (p.z,p.y), (s.max(0.001),height + 0.019*s*s))?;
+                v.p.z = s * i.signum() as f32;
+                v.n.z *= i.signum() as f32;
+                Some(v)
+            }).collect();
+            sweep(builder, &key("chrome"), &curve, radius, 0.007, 0.004, 8);
+        };
+        let bottom = form.boot_sill() + 0.024;
+        let extent = form.lid_half(Vec3::new(form.tail, bottom, 0.)) - 0.021;
+        trim(bottom, extent, 0.009);
+        trim(form.boot_sill()+0.269, form.face_half(false)*spec.tail.s.0, 0.010);
+        trim(form.floor(form.tail)+0.126, form.face_half(false)*0.70, 0.006);
+    }
     plates(builder, soup, form, key);
 }
 
@@ -945,12 +963,7 @@ fn plates(builder: &mut MeshBuilder, soup: &Soup, form: &Form, key: &dyn Fn(&str
             let floor = form.floor(form.nose);
             (floor + spec.intake.y.1 + 0.085).max(floor + (form.face_top(true) - floor) * 0.34)
         } else {
-            let lamp_low = form.face_top(false) + spec.tail.y.0 - spec.tail.h.0 * 0.5;
-            if spec.tail_style == TailStyle::Stack {
-                form.face_top(false) - 0.30
-            } else {
-                (lamp_low - 0.115).max(form.floor(form.tail) + 0.30)
-            }
+            form.rear_plate_y()
         };
         let Some((at, normal)) = on_centre(soup, form, front, y, false) else {
             continue;
