@@ -99,6 +99,9 @@ pub struct ModernCity {
     pub buildings: Vec<ModernBuilding>,
     pub compounds: Vec<Compound>,
     pub trees: Vec<TreeInstance>,
+    /// A local survey may replace the generated trees in selected polygons.
+    #[serde(default, skip_serializing_if = "super::TreeSurvey::is_empty")]
+    pub tree_survey: super::TreeSurvey,
     /// Farmland around the town.
     #[serde(default)]
     pub fields: Vec<super::buildings::Field>,
@@ -148,31 +151,41 @@ impl ModernCity {
     /// The part of the city within `radius_m` of a local point `(x, z)`: for looking at
     /// one neighbourhood of a large plan without building the whole of it. Roads are
     /// kept if any of their centreline is in range (nodes are all kept; unused ones
-    /// are harmless); everything else is kept by where its centre lies.
+    /// are harmless). Include intersecting parcels and their complete groups
+    /// of buildings, even for deep lots with the entrance inside the disc
+    /// and the centroid outside. Rectangular tiles still have a single owner.
     pub fn clipped(&self, centre: [f32; 2], radius_m: f32) -> ModernCity {
         let local = |p: &Point| self.frame.to_local(*p);
         let near = |p: &Point, extra: f32| {
             let [x, z] = local(p);
             (x - centre[0]).hypot(z - centre[1]) <= radius_m + extra
         };
-        let middle = ring_centre;
+        let mut path = Vec::new();
+        let mut touches = |points: &[Point], extra: f32, closed: bool| {
+            path.clear();
+            path.extend(points.iter().map(|p| {
+                let [x, z] = local(p);
+                (x, z)
+            }));
+            crate::modern::intersects_disc(&path, centre.into(), radius_m + extra, closed)
+        };
         let mut out = self.clone();
         out.hd_roads
-            .retain(|road| road.centreline.iter().any(|p| near(p, 60.0)));
+            .retain(|road| touches(&road.centreline, 60.0, false));
         let kept: std::collections::HashSet<u32> =
             out.hd_roads.iter().map(|road| road.sd_road).collect();
         out.sd_roads.retain(|road| kept.contains(&road.id));
-        out.blocks
-            .retain(|b| middle(&b.boundary).is_some_and(|c| near(&c, 0.0)));
-        out.parcels
-            .retain(|b| middle(&b.ring).is_some_and(|c| near(&c, 0.0)));
+        out.blocks.retain(|b| touches(&b.boundary, 0., true));
+        out.parcels.retain(|b| touches(&b.ring, 0., true));
         let parcels: std::collections::HashSet<u32> = out.parcels.iter().map(|p| p.id).collect();
         out.buildings.retain(|b| parcels.contains(&b.parcel_id));
         out.compounds.retain(|c| parcels.contains(&c.parcel_id));
         out.trees.retain(|t| near(&t.point, 0.0));
+        out.tree_survey.trees.retain(|t|
+            (t.position[0] - centre[0]).hypot(t.position[1] - centre[1]) <= radius_m);
+        out.tree_survey.retain_window(centre.map(|x| x - radius_m), centre.map(|x| x + radius_m));
         out.shelterbelts.retain(|t| near(&t.point, 0.0));
-        out.fields
-            .retain(|f| middle(&f.ring).is_some_and(|c| near(&c, 0.0)));
+        out.fields.retain(|f| touches(&f.ring, 0., true));
         // Waterways are cut to the neighbourhood too, or the water alone would be the
         // whole size of the plan.
         let cut = |line: &[Point]| -> Vec<Point> {
@@ -219,6 +232,9 @@ impl ModernCity {
         out.buildings.retain(|b| parcels.contains(&b.parcel_id));
         out.compounds.retain(|c| parcels.contains(&c.parcel_id));
         out.trees.retain(|t| inside(&t.point));
+        out.tree_survey.trees.retain(|t| (0..2).all(|i|
+            t.position[i] >= min[i] && t.position[i] < max[i]));
+        out.tree_survey.retain_window(min, max);
         out.shelterbelts.retain(|t| inside(&t.point));
         out.fields
             .retain(|f| ring_centre(&f.ring).is_some_and(|c| inside(&c)));
@@ -240,6 +256,29 @@ impl ModernCity {
 #[cfg(test)]
 mod tests {
     use crate::{ModernChinaSpec, generate_modern_chinese_city};
+
+    #[test]
+    fn long_frontages_keep_their_parcel_and_buildings() {
+        let mut city = generate_modern_chinese_city(ModernChinaSpec {
+            radius_km: 0.6,
+            ..ModernChinaSpec::default()
+        });
+        let b = &city.buildings[0];
+        let lot = city
+            .parcels
+            .iter_mut()
+            .find(|p| p.id == b.parcel_id)
+            .unwrap();
+        // The nearest edge is 20 m away, the centroid is 200 m away.
+        lot.ring = [(20., -150.), (380., -150.), (380., 150.), (20., 150.)]
+            .map(|(x, z)| city.frame.to_world(x, z))
+            .into();
+        for (focus, keep) in [([0., 0.], true), ([120., 0.], true), ([-70., 0.], false)] {
+            let local = city.clipped(focus, 60.);
+            assert_eq!(local.parcels.iter().any(|p| p.id == b.parcel_id), keep);
+            assert_eq!(local.buildings.iter().any(|v| v.id == b.id), keep);
+        }
+    }
 
     #[test]
     fn a_grid_of_squares_partitions_the_plan() {

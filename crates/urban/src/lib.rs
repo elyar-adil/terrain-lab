@@ -10,7 +10,7 @@ pub use model::transport::{
     RailVertex,
 };
 pub use model::{
-    ActionCandidate, ActionKind, ApproachSpec, ArrowStyle, BuildingFacade, BuildingMass,
+    ActionCandidate, ActionKind, ApproachSpec, ArrowStyle, BuildingFacade, BuildingRecipe, FacadeSkin, BuildingMass,
     CityFrameInfo, CityGraph, CityJunction, CitySpec, CityStyle, Compound, CropKind, DrivingSide,
     Field, GrowthState, HdLane, HdRoad, JunctionKind, JunctionPhase, JurisdictionId, LaneMarking,
     LaneUse, MarkingKind, ModelWeights, ModernBuilding, ModernChinaSpec, ModernCity,
@@ -18,6 +18,7 @@ pub use model::{
     RiverSetting, RoadConnector, RoadCrossSection, RoofStyle, SdNode, SdRoad, SignalHead,
     SignalStyle, SiteClimate, SplitMix64, StreetClass, StreetSegment, TrafficRules, TreeInstance,
     TreeSpecies, Tributary, TurnArrow, UrbanBlock, UrbanModel, cross_section, measure,
+    SurveyTree, TreeEvidence, TreeFeature, TreeSource, TreeSurvey, TreeSurveyArea,
     ramp_cross_section, sample_action, synthesize_junction,
 };
 pub use modern::{

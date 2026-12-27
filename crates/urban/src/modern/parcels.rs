@@ -85,8 +85,10 @@ pub(super) fn build_parcels(
     // can bow a few metres off the straight line between its nodes, and the
     // block plate has to follow the street, not the chord.
     let key = |p: V| (p.0.to_bits(), p.1.to_bits());
+    let segment_key = |a: V, b: V| (key(a),key(b));
     let mut drawn: std::collections::HashMap<(PointKey, PointKey), Vec<V>> =
         std::collections::HashMap::new();
+    let mut measured = std::collections::HashMap::new();
     for (sd, hd) in sd_roads.iter().zip(hd_roads) {
         if sd.bridge || sd.id != hd.id || hd.centreline.len() < 2 {
             continue;
@@ -99,7 +101,20 @@ pub(super) fn build_parcels(
         back.reverse();
         drawn.insert((key(a), key(b)), line);
         drawn.insert((key(b), key(a)), back);
+        if let Some(section) = hd.survey {
+            let row = section.half_width() + BUILDING_LINE_M;
+            measured.insert((key(a), key(b)), row);
+            measured.insert((key(b), key(a)), row);
+        }
     }
+    let setback = |face: &super::blocks::Face, i: usize| {
+        let a = face.ring[i];
+        let b = face.ring[(i+1) % face.ring.len()];
+        if !face.open[i] && let Some(&row) = measured.get(&(key(a),key(b))) {
+            return row;
+        }
+        edge_row(face,i)
+    };
     let Extraction { faces, spurs } = extract_faces(&pts, &edges);
     let faces: Vec<_> = faces.into_iter().flat_map(split_concave).collect();
 
@@ -134,7 +149,7 @@ pub(super) fn build_parcels(
             let inset = if face.open[i] {
                 0.0
             } else {
-                (right_of_way(face.classes[i]) - BUILDING_LINE_M - 1.2).max(1.0)
+                (setback(face, i) - BUILDING_LINE_M - 1.2).max(1.0)
             };
             let line = drawn
                 .get(&(key(a), key(b)))
@@ -288,7 +303,7 @@ pub(super) fn build_parcels(
                 continue;
             }
             let n = (-(b.1 - a.1) / len, (b.0 - a.0) / len);
-            envelope = clip_half(&envelope, n, n.0 * a.0 + n.1 * a.1 + edge_row(face, i));
+            envelope = clip_half(&envelope, n, n.0 * a.0 + n.1 * a.1 + setback(face, i));
             if envelope.len() < 3 {
                 break;
             }
@@ -559,7 +574,8 @@ pub(super) fn build_parcels(
                 // Clear of every dead-end street's right-of-way.
                 let spur_clear = |ring: &[V]| -> bool {
                     spurs.iter().all(|(a, b, class)| {
-                        let row = right_of_way(*class);
+                        let row = measured.get(&segment_key(*a,*b)).copied()
+                            .unwrap_or_else(|| right_of_way(*class));
                         ring.iter().all(|p| point_seg_dist(*p, *a, *b) >= row)
                             && ring
                                 .iter()
@@ -705,6 +721,7 @@ pub(super) fn build_parcels(
                         } else {
                             0
                         },
+                        recipe: None,
                         entrance_count: if matches!(
                             use_type,
                             ParcelUse::Commercial | ParcelUse::MixedUse
@@ -1201,6 +1218,7 @@ fn street_shops(
                     podium_height_metres: 0.0,
                     window_bays: metrics.bays,
                     balcony_bays: 0,
+                    recipe: None,
                     entrance_count: ((metrics.bays / 3).max(1) as u8).clamp(1, 8),
                 });
                 *sink.next_building += 1;
@@ -1244,6 +1262,7 @@ fn push_building(
         podium_height_metres: 0.0,
         window_bays: metrics.bays,
         balcony_bays: 0,
+        recipe: None,
         entrance_count: 1,
     });
     *sink.next_building += 1;
@@ -1532,10 +1551,21 @@ fn subdivide(poly: &[V], target: f32, seed: u32, key: i32, depth: u32, out: &mut
 /// it does for the commercial towers.  Storey height and the height cap are
 /// applied by the caller, so a narrow slab still stops short of a needle.
 fn chinese_residential_storeys(centrality: f32, density: f32, u: f32) -> u16 {
-    let tall = 13.0 * (0.7 + 0.3 * density);
-    let median = 8.5 + tall * smoothstep(0.20, 0.42, centrality);
-    (median * (0.7 + 0.6 * u)).round().clamp(6.0, 28.0) as u16
+    // Small lots and whole compounds share the fringe's mix of walk-ups.
+    // Interpolate the same quantile towards the core so heights never fall
+    // as a given lot moves inwards.
+    let fringe = if u < FRINGE_WALKUP_SHARE {
+        5.5 + 2.0 * u / FRINGE_WALKUP_SHARE
+    } else {
+        7.5 + 4.0 * (u - FRINGE_WALKUP_SHARE) / (1.0 - FRINGE_WALKUP_SHARE)
+    };
+    let core = (8.5 + 13.0 * (0.7 + 0.3 * density)) * (0.7 + 0.6 * u);
+    let fringe = fringe.clamp(6.0, 11.0);
+    let floors = fringe + (core - fringe) * smoothstep(0.20, 0.42, centrality);
+    floors.round().clamp(6.0, 28.0) as u16
 }
+
+const FRINGE_WALKUP_SHARE: f32 = 0.45;
 
 /// Clear gap kept between two buildings of one compound (metres).
 const CELL_GAP_M: f32 = 6.0;
@@ -1611,12 +1641,11 @@ fn era_form(era: Era) -> EraForm {
     }
 }
 
-/// The era of a compound.  Walk-ups are most of the older, inner stock and
-/// high-rises most of the newer; a large city has all three in every ring.
+/// Walk-ups are common on the fringe and high-rises near the core.
 fn compound_era(centrality: f32, density: f32, r: f32) -> Era {
     let g = smoothstep(0.15, 0.55, centrality);
     let high = (0.08 + 0.47 * g) * (0.6 + 0.4 * density);
-    let walkup = 0.45 - 0.26 * g;
+    let walkup = FRINGE_WALKUP_SHARE - 0.26 * g;
     if r < high {
         Era::HighRise
     } else if r < high + walkup {
@@ -2148,6 +2177,18 @@ mod tests {
         assert!(!rows.is_empty());
         assert!(rows.iter().all(|r| r.2 == BuildingFacade::BrickResidential));
         assert!(rows.iter().all(|r| (4..=34).contains(&r.1)));
+    }
+
+    #[test]
+    fn small_fringe_lots_share_the_compound_walkup_mix() {
+        let mut walkups = 0;
+        for i in 0..100 {
+            let u = (i as f32 + 0.5) / 100.0;
+            let floors = chinese_residential_storeys(0.0, 0.5, u);
+            assert!((6..=11).contains(&floors));
+            walkups += usize::from(floors <= 7);
+        }
+        assert_eq!(walkups, 45);
     }
 
     #[test]

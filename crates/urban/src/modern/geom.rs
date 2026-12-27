@@ -61,6 +61,18 @@ pub(super) fn point_seg_dist(p: V, a: V, b: V) -> f32 {
     (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dz))
 }
 
+/// A closed lot can surround the camera or cross the view boundary even
+/// when none of its corners are inside. Open centre lines have no interior.
+pub(crate) fn intersects_disc(line: &[V], centre: V, radius: f32, closed: bool) -> bool {
+    let Some((&first, &last)) = line.first().zip(line.last()) else {
+        return false;
+    };
+    line.windows(2)
+        .any(|s| point_seg_dist(centre, s[0], s[1]) <= radius)
+        || ((closed || line.len() == 1) && point_seg_dist(centre, last, first) <= radius)
+        || (closed && line.len() >= 3 && point_in(line, centre))
+}
+
 fn segments_cross(a: V, b: V, c: V, d: V) -> bool {
     let o = |p: V, q: V, r: V| (q.0 - p.0) * (r.1 - p.1) - (q.1 - p.1) * (r.0 - p.0);
     let (d1, d2, d3, d4) = (o(c, d, a), o(c, d, b), o(a, b, c), o(a, b, d));

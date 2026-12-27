@@ -49,7 +49,102 @@ pub struct ModernBuilding {
     pub podium_height_metres: f32,
     pub window_bays: u16,
     pub balcony_bays: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<BuildingRecipe>,
     pub entrance_count: u8,
+}
+
+/// A measured or authored elevation. Dimensions are metres, colours linear RGB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FacadeSkin {
+    Grid,
+    Curtain,
+    Ribbon,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BuildingRecipe {
+    pub skin: FacadeSkin,
+    pub storey_metres: f32,
+    pub bay_metres: f32,
+    pub cladding: [f32; 3],
+    pub tint: [f32; 3],
+    pub weather: f32,
+    #[serde(default)]
+    pub entrance_edge: Option<usize>,
+    #[serde(default)]
+    pub canopy_metres: f32,
+    /// Paved parking depth measured outward from the entrance edge.
+    #[serde(default)]
+    pub forecourt_metres: f32,
+    /// Height above the roof slab, independent of occupied floors.
+    #[serde(default)]
+    pub screen_metres: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lettering: String,
+    #[serde(default)]
+    pub retail: bool,
+    #[serde(default)]
+    pub ribbed_fraction: f32,
+    #[serde(default)]
+    pub poster_count: Option<u8>,
+    #[serde(default)]
+    pub pier_fraction: Option<f32>,
+    #[serde(default)]
+    pub fin_depth: Option<f32>,
+}
+impl BuildingRecipe {
+    pub fn valid(&self, edges: usize) -> bool {
+        (2.5..=12.).contains(&self.storey_metres)
+            && (1.2..=10.).contains(&self.bay_metres)
+            && (0.0..=6.).contains(&self.canopy_metres)
+            && (0.0..=100.).contains(&self.forecourt_metres)
+            && (self.forecourt_metres == 0. || self.entrance_edge.is_some())
+            && (0.0..=15.).contains(&self.screen_metres)
+            && self.lettering.chars().count() <= 48
+            && (self.lettering.is_empty() || self.screen_metres >= 1.)
+            && (0.0..=1.).contains(&self.ribbed_fraction)
+            && self.poster_count.is_none_or(|n| n <= 32)
+            && self.pier_fraction.is_none_or(|v| (0.05..=0.7).contains(&v))
+            && self.fin_depth.is_none_or(|v| (0.0..=1.2).contains(&v))
+            && self.entrance_edge.is_none_or(|e| e < edges)
+            && self
+                .cladding
+                .iter()
+                .chain(&self.tint)
+                .chain([&self.weather])
+                .all(|x| (0.0..=1.).contains(x))
+    }
+}
+impl ModernBuilding {
+    pub fn configure(&mut self, recipe: BuildingRecipe) -> Result<(), &'static str> {
+        if !recipe.valid(self.footprint.len()) || !(1..=100).contains(&self.floors) {
+            return Err("invalid facade dimensions, entrance edge, colours or floors");
+        }
+        self.facade = match recipe.skin {
+            FacadeSkin::Grid => BuildingFacade::StoneCivic,
+            FacadeSkin::Curtain => BuildingFacade::CurtainWall,
+            FacadeSkin::Ribbon => BuildingFacade::ConcreteGlass,
+        };
+        self.height_metres = self.floors as f32 * recipe.storey_metres;
+        self.podium_height_metres = 0.;
+        self.roof = RoofStyle::Flat;
+        self.balcony_bays = 0;
+        self.entrance_count = 1;
+        let mut widest = 0.0_f32;
+        for (a, b) in self
+            .footprint
+            .iter()
+            .zip(self.footprint.iter().cycle().skip(1))
+        {
+            widest = widest.max((a.x_km - b.x_km).hypot(a.y_km - b.y_km) * 1000.);
+        }
+        self.window_bays = (widest / recipe.bay_metres).round().max(1.) as u16;
+        self.recipe = Some(recipe);
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

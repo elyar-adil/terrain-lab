@@ -18,17 +18,27 @@ use crate::{
 /// infer lane counts from a road ribbon and then lose turning arrows at close
 /// zoom.  Offsets are measured from the HD centreline in metres; right-hand
 /// driving places the direction's carriageway on its right side.
-pub(super) fn lanes_for_modern_road(
+pub fn lanes_for_modern_road(
     road_id: u32,
     class: ModernRoadClass,
     _rules: &TrafficRules,
 ) -> Vec<HdLane> {
-    let section = cross_section(class);
+    lanes_for_section(road_id, class, cross_section(class))
+}
+
+pub(super) fn lanes_for_section(
+    road_id: u32,
+    class: ModernRoadClass,
+    section: crate::RoadCrossSection,
+) -> Vec<HdLane> {
     let motor_lane_width = section.motor_lane_width;
     let count = section.motor_lanes_per_direction;
     let median_half = section.median_metres * 0.5;
     let mut lanes = Vec::with_capacity((count as usize + 2) * 2);
     for direction in [-1_i8, 1_i8] {
+        if direction < 0 && section.single_carriageway {
+            continue;
+        }
         for index in 0..count {
             let use_type = if count >= 2 && index == 0 {
                 LaneUse::RightTurn
@@ -52,10 +62,7 @@ pub(super) fn lanes_for_modern_road(
             // index_from_curb 0 is the curb-side lane; the innermost lane sits
             // nearest the median/centreline.  The offset sign follows the
             // driving direction so both carriageways fill the real width.
-            let distance =
-                median_half + section.inner_shoulder + (count - index) as f32 * motor_lane_width
-                    - motor_lane_width * 0.5;
-            let offset_metres = direction as f32 * distance;
+            let offset_metres = section.lane_offset(direction, index);
             lanes.push(HdLane {
                 id: format!("road/{road_id}/lane/{direction}/{index}"),
                 direction,
@@ -116,7 +123,7 @@ pub(super) fn lanes_for_modern_road(
                 }],
             });
         }
-        if section.shoulder_width > 0.0 {
+        if section.shoulder_width > 0.0 && !section.single_carriageway {
             // Expressway hard shoulder: no arrows, marked as a full-width
             // solid edge so renderers keep it free of moving traffic.
             let distance = median_half

@@ -446,6 +446,7 @@ impl Graph {
             .zip(&self.roles)
             .enumerate()
             .map(|(id, (p, role))| SdNode {
+                roundabout_radius_m:None,
                 id: id as u32,
                 point: frame.to_world(p.0, p.1),
                 role: role.clone(),
@@ -478,6 +479,7 @@ fn hd_road(id: u32, road: &Road, frame: &CityFrame, rules: &TrafficRules) -> HdR
         crate::cross_section(road.class)
     };
     HdRoad {
+        survey: None,
         id,
         sd_road: id,
         class: road.class,
@@ -1641,6 +1643,7 @@ pub(super) fn grade_separate(
         let id = nodes.len() as u32;
         let mut moved: Vec<usize> = Vec::new();
         nodes.push(SdNode {
+            roundabout_radius_m:None,
             id,
             point: nodes[n].point,
             role: "flyover".into(),
@@ -1695,6 +1698,7 @@ pub(super) fn grade_separate(
         lifted.push(id as usize);
         lifted.push(n);
         nodes.push(SdNode {
+            roundabout_radius_m:None,
             id,
             point: nodes[n].point,
             role: "flyover".into(),

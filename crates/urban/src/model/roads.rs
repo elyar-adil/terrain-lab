@@ -9,10 +9,13 @@ use super::core::{ModernRoadClass, Point};
 /// it to lay out the carriageway, kerbs, markings and sidewalks.  Two
 /// definitions would let the drawn road and the simulated road disagree about
 /// where the median ends.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all="camelCase", deny_unknown_fields)]
 pub struct RoadCrossSection {
-    /// Total ribbon width, kerb face to kerb face.
+    /// Total ribbon width, including footways.
     pub width_metres: f32,
+    #[serde(default)]
+    pub single_carriageway: bool,
     /// Physical central median (中央隔离带); zero when undivided.
     pub median_metres: f32,
     pub motor_lanes_per_direction: u8,
@@ -31,6 +34,9 @@ pub struct RoadCrossSection {
 impl RoadCrossSection {
     /// Outer edge of the motor carriageway, measured from the geometric centre.
     pub fn half_carriageway(&self) -> f32 {
+        if self.single_carriageway {
+            return self.motor_lanes_per_direction as f32 * self.motor_lane_width * 0.5;
+        }
         self.median_metres * 0.5
             + self.inner_shoulder
             + self.motor_lanes_per_direction as f32 * self.motor_lane_width
@@ -45,9 +51,7 @@ impl RoadCrossSection {
     /// the furniture drift apart metre by metre, which is exactly the class of
     /// silent inconsistency this module exists to prevent.
     pub fn derived_width(&self) -> f32 {
-        2.0 * (self.median_metres * 0.5
-            + self.inner_shoulder
-            + self.motor_lanes_per_direction as f32 * self.motor_lane_width
+        2.0 * (self.half_carriageway()
             + self.shoulder_width
             + self.bike_lane_width
             + self.sidewalk_metres)
@@ -58,10 +62,14 @@ impl RoadCrossSection {
         self.width_metres * 0.5
     }
 
-    /// Offset of motor lane `index` (0 = median side) for a carriageway
+    /// Offset of motor lane `index` (0 = kerb side) for a carriageway
     /// travelling in `direction` (`+1` means the carriageway lies on the left
     /// normal, which is right-hand traffic).
     pub fn lane_offset(&self, direction: i8, index: u8) -> f32 {
+        if self.single_carriageway {
+            return (0.5 * (self.motor_lanes_per_direction as f32 - 1.) - index as f32)
+                * self.motor_lane_width;
+        }
         let distance = self.median_metres * 0.5
             + self.inner_shoulder
             + (self.motor_lanes_per_direction.saturating_sub(index).max(1)) as f32
@@ -92,6 +100,7 @@ impl RoadCrossSection {
 pub fn cross_section(class: ModernRoadClass) -> RoadCrossSection {
     let c = worldgen_contracts::cross_section(class.contract(), worldgen_contracts::Setting::Urban);
     RoadCrossSection {
+        single_carriageway: false,
         width_metres: c.width() as f32,
         median_metres: c.median as f32,
         motor_lanes_per_direction: c.lanes_per_direction,
@@ -109,6 +118,7 @@ pub fn cross_section(class: ModernRoadClass) -> RoadCrossSection {
 /// ramp carries no footway and no cycle lane.
 pub fn ramp_cross_section() -> RoadCrossSection {
     RoadCrossSection {
+        single_carriageway: false,
         width_metres: 8.5,
         median_metres: 0.0,
         motor_lanes_per_direction: 1,
@@ -155,6 +165,9 @@ pub struct SdNode {
     /// the SD graph means gateways, district centres and local junctions do
     /// not get flattened into anonymous grid vertices.
     pub role: String,
+    /// Surveyed radius to the middle of a roundabout's circulating lanes.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub roundabout_radius_m: Option<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -172,6 +185,8 @@ pub struct SdRoad {
 pub struct HdRoad {
     pub id: u32,
     pub sd_road: u32,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub survey: Option<RoadCrossSection>,
     pub class: ModernRoadClass,
     pub width_metres: f32,
     /// Physical central median (中央隔离带) width in metres; zero when the
@@ -190,10 +205,23 @@ pub struct HdRoad {
 
 impl HdRoad {
     pub fn cross_section(&self) -> RoadCrossSection {
-        if self.oneway {
+        if let Some(section) = self.survey {
+            section
+        } else if self.oneway {
             ramp_cross_section()
         } else {
-            cross_section(self.class)
+            let mut section = cross_section(self.class);
+            // Legacy metric plans only carried width and median. Recover
+            // the lane width when the measured ribbon permits it.
+            let delta = self.width_metres - section.width_metres
+                - (self.median_metres - section.median_metres);
+            let width = section.motor_lane_width + delta / (2. * section.motor_lanes_per_direction as f32);
+            if (2.5..=4.25).contains(&width) && self.median_metres >= 0. {
+                section.width_metres = self.width_metres;
+                section.median_metres = self.median_metres;
+                section.motor_lane_width = width;
+            }
+            section
         }
     }
 }

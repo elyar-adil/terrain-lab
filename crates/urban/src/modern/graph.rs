@@ -1338,6 +1338,7 @@ pub(super) fn build_graph(
                 "district-junction"
             };
             SdNode {
+                roundabout_radius_m:None,
                 id: id as u32,
                 point: frame.to_world(x, z),
                 role: role.into(),
@@ -1364,6 +1365,7 @@ pub(super) fn build_graph(
         let p0 = nodes[from as usize].point;
         let p1 = nodes[to as usize].point;
         hd_roads.push(HdRoad {
+            survey: None,
             id,
             sd_road: id,
             class: s.class,

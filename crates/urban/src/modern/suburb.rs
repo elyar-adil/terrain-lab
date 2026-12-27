@@ -493,6 +493,7 @@ fn push_building(
         } else {
             0
         },
+        recipe: None,
         entrance_count: 1,
     });
     let _ = centroid;

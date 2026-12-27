@@ -8,9 +8,11 @@ mod roads;
 pub mod scene;
 pub(crate) mod traffic;
 pub mod transport;
+mod trees;
+pub use trees::{SurveyTree, TreeEvidence, TreeFeature, TreeSource, TreeSurvey, TreeSurveyArea};
 
 pub use buildings::{
-    BuildingFacade, Compound, CropKind, Field, ModernBuilding, Parcel, ParcelUse, TreeInstance,
+    BuildingFacade, BuildingRecipe, FacadeSkin, Compound, CropKind, Field, ModernBuilding, Parcel, ParcelUse, TreeInstance,
     TreeSpecies,
 };
 pub use climate::SiteClimate;

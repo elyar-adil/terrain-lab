@@ -2,10 +2,12 @@ mod blocks;
 mod country;
 mod expressway;
 mod geom;
+pub(crate) use geom::intersects_disc;
 mod graph;
 mod landscape;
 mod parcels;
 mod roads;
+pub use roads::lanes_for_modern_road;
 pub mod roundabout;
 mod suburb;
 mod tidy;
@@ -352,6 +354,7 @@ pub fn generate_modern_chinese_city_with_options(
         buildings,
         compounds,
         trees,
+        tree_survey: Default::default(),
         fields,
         shelterbelts: Vec::new(),
         river: Some(river),
@@ -424,6 +427,37 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
     country: Option<CountryFn>,
 ) -> ModernCity {
     tidy::tidy(&mut streets);
+    build_external(spec, streets, fields, country, false, &[])
+}
+
+/// An already reconciled, metric survey graph. Keep its supplied junctions,
+/// road alignment and bridge flags, and never add speculative interchanges.
+pub fn from_mapped_streets(
+    spec: ModernChinaSpec,
+    streets: ExternalStreets,
+    fields: ExternalFields,
+) -> ModernCity {
+    build_external(spec, streets, fields, None, true, &[])
+}
+
+/// Sections follow input road order. Apply before parcel setbacks and infill.
+pub fn from_survey(
+    spec: ModernChinaSpec,
+    streets: ExternalStreets,
+    fields: ExternalFields,
+    sections: &[Option<crate::RoadCrossSection>],
+) -> ModernCity {
+    build_external(spec, streets, fields, None, true, sections)
+}
+
+fn build_external(
+    spec: ModernChinaSpec,
+    streets: ExternalStreets,
+    fields: ExternalFields,
+    country: Option<CountryFn>,
+    mapped: bool,
+    sections: &[Option<crate::RoadCrossSection>],
+) -> ModernCity {
     let mut frame = CityFrame::new(spec);
     frame.organic_footprint = true;
     let urban = std::sync::Arc::new(fields.urbanness);
@@ -465,7 +499,7 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
     let mut hd_roads = Vec::new();
     let rules = roads::china_rules();
     let block_m = frame.block_m;
-    for road in &streets.roads {
+    for (source_index, road) in streets.roads.iter().enumerate() {
         let mut ends = [0_u32; 2];
         for (k, id) in [road.from, road.to].into_iter().enumerate() {
             let Some(point) = position.get(&id).copied() else {
@@ -479,6 +513,7 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
                     "district-junction"
                 };
                 nodes.push(crate::SdNode {
+                    roundabout_radius_m:None,
                     id: nodes.len() as u32,
                     point,
                     role: role.into(),
@@ -507,29 +542,37 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
         if let (Some(last), Some(end)) = (centreline.last_mut(), position.get(&road.to)) {
             *last = *end;
         }
+        let survey = sections.get(source_index).copied().flatten();
+        let section = survey.unwrap_or_else(|| crate::cross_section(road.class));
         hd_roads.push(crate::HdRoad {
+            survey,
             id,
             sd_road: id,
             class: road.class,
-            width_metres: road.class.width_metres(),
-            median_metres: road.class.median_metres(),
+            width_metres: section.width_metres,
+            median_metres: section.median_metres,
             centreline,
             bridge: road.bridge,
             layer: i8::from(road.bridge),
-            oneway: false,
-            lanes: roads::lanes_for_modern_road(id, road.class, &rules),
+            oneway: section.single_carriageway,
+            lanes: roads::lanes_for_section(id, road.class, section),
             connectors: Vec::new(),
         });
     }
     position.clear();
-    let (mut nodes, mut sd_roads, mut hd_roads, layout) =
-        expressway::lay_out(&frame, nodes, sd_roads, hd_roads, &rules);
+    let (mut nodes, mut sd_roads, mut hd_roads, layout) = if mapped {
+        (nodes, sd_roads, hd_roads, expressway::Layout::default())
+    } else {
+        expressway::lay_out(&frame, nodes, sd_roads, hd_roads, &rules)
+    };
     let morphology_score = crate::MorphologyPrior::default().score(&graph::GraphProbe {
         nodes: &nodes,
         sd_roads: &sd_roads,
         hd_roads: &hd_roads,
     });
-    expressway::ease_bends(&frame, &mut nodes, &sd_roads, &mut hd_roads);
+    if !mapped {
+        expressway::ease_bends(&frame, &mut nodes, &sd_roads, &mut hd_roads);
+    }
     let ParcelOutput {
         blocks,
         parcels,
@@ -537,7 +580,9 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
         fields,
         belt_trees,
     } = build_parcels(&frame, &nodes, &sd_roads, &hd_roads, layout.reserved());
-    expressway::grade_separate(&frame, &mut nodes, &mut sd_roads, &mut hd_roads, &layout);
+    if !mapped {
+        expressway::grade_separate(&frame, &mut nodes, &mut sd_roads, &mut hd_roads, &layout);
+    }
     let (compounds, trees) = derive_compounds_and_trees(&parcels, spec.seed);
     let shelterbelts: Vec<crate::TreeInstance> = belt_trees
         .into_iter()
@@ -547,15 +592,17 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
             tree
         })
         .collect();
-    roundabout::mark(
-        crate::model::scene::CityFrameInfo {
-            origin: spec.centre,
-            rotation_radians: spec.rotation_radians,
-        },
-        &mut nodes,
-        &sd_roads,
-        &hd_roads,
-    );
+    if !mapped {
+        roundabout::mark(
+            crate::model::scene::CityFrameInfo {
+                origin: spec.centre,
+                rotation_radians: spec.rotation_radians,
+            },
+            &mut nodes,
+            &sd_roads,
+            &hd_roads,
+        );
+    }
     ModernCity {
         version: 3,
         jurisdiction: "ChinaMainland".into(),
@@ -573,6 +620,7 @@ pub fn generate_modern_chinese_city_from_streets_with_country(
         buildings,
         compounds,
         trees,
+        tree_survey: Default::default(),
         fields,
         shelterbelts,
         river: (!streets.river.is_empty()).then_some(streets.river),
