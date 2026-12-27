@@ -27,6 +27,7 @@ import {
   type MaterialCatalogue,
   beginCityBuild,
   createMaterials,
+  setSignalLenses,
 } from "./cityScene";
 
 export interface CityLayer {
@@ -59,11 +60,6 @@ export interface CityLayerBuild {
 // Start fetching the tree grower as soon as a city could be wanted; by the time a
 // scene has downloaded it is ready. Without it the city keeps its prototype trees.
 void preloadTreeGrower();
-
-const PAINTS = [
-  0xf1f1ee, 0xf1f1ee, 0xf1f1ee, 0x17181a, 0x17181a, 0x17181a,
-  0x9ea3a8, 0x9ea3a8, 0x5b5e63, 0x8c1c1c, 0x24406f, 0x6b5a44,
-];
 
 /** Build a whole layer at once (blocks). Hosts with a frame loop use `beginCityLayer`. */
 export function createCityLayer(scene: CityScene): CityLayer {
@@ -140,33 +136,8 @@ function finishLayer(
   group.name = "city-layer";
   group.add(handles.group);
 
-  // Vehicles (parked and in traffic) arrive as ordinary instance lists; see the
-  // generator's `car.rs`.
-  const dummy = new THREE.Object3D();
-  const owned: THREE.InstancedMesh[] = [];
-
-  const slots: number[][] = [[], [], []];
-  for (const rig of scene.signals) {
-    for (const lamp of rig.lamps) {
-      (slots[lamp.aspect] ?? slots[0]).push(...lamp.position);
-    }
-  }
-  handles.lamps.forEach((mesh, aspect) => {
-    const list = slots[aspect] ?? [];
-    const wanted = list.length / 3;
-    if (wanted > mesh.instanceMatrix.count) problems.push(`lamps of aspect ${aspect} exceed capacity`);
-    mesh.count = Math.min(wanted, mesh.instanceMatrix.count);
-    for (let i = 0; i < mesh.count; i += 1) {
-      dummy.position.set(list[i * 3], list[i * 3 + 1], list[i * 3 + 2]);
-      dummy.rotation.set(0, 0, 0);
-      dummy.updateMatrix();
-      mesh.setMatrixAt(i, dummy.matrix);
-    }
-    mesh.instanceMatrix.needsUpdate = true;
-    const material = mesh.material as THREE.MeshStandardMaterial;
-    material.emissiveIntensity = aspect === 3 ? 0 : 3.2;
-    group.add(mesh);
-  });
+  setSignalLenses(handles, scene);
+  group.add(...handles.lamps);
 
   // Every tree grown for itself: replace the prototype trees by a forest that
   // grows each one from its own seed, finer the nearer the camera is.
@@ -218,7 +189,6 @@ function finishLayer(
       group.removeFromParent();
       forest?.dispose();
       shells?.dispose();
-      for (const mesh of owned) mesh.dispose();
       handles.dispose();
       materials.dispose();
     },

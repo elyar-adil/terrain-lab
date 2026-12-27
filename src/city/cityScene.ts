@@ -634,6 +634,9 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
       hedgeMap ? 0xffffff : 0x2a4a1f,
     );
   }
+  patchWeathering(standard("garden.stone", { roughness: 0.94 }, 0xbcb5a5), 0.43);
+  standard("garden.spot", { roughness: 0.48, metalness: 0.6, vertexColors: true }, 0xffffff);
+  standard("garden.metal", { roughness: 0.28, metalness: 0.63, vertexColors: true }, 0xffffff);
   // Bedding flowers in a median band, one colour to a street.
   for (const colour of ["red", "pink", "yellow"]) {
     const map = textureFor(`flowers/${colour}`);
@@ -643,7 +646,7 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
   // Hot-dip galvanised steel: bright, but metallic, so it takes its colour from
   // the sky rather than from its own albedo.
   standard("rail.steel", { roughness: 0.42, metalness: 0.75, envMapIntensity: 0.9 }, 0x8f9498);
-  standard("bridge.concrete", { roughness: 0.9 }, 0x7c7a72);
+  patchWeathering(standard("bridge.concrete", { roughness: 0.88 }, 0x97958f), 0.55);
   // An expressway viaduct (高架) and its ramps: the pale fair-faced concrete of
   // the Shenzhen and Shanghai photographs, the fascia lighter than the soffit in
   // its shade (vertex colours), streaked where rain runs off the deck edge.
@@ -665,7 +668,7 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
   // The planted trough hung on a Guangzhou or Shenzhen parapet: bougainvillea
   // (簕杜鹃) over the edge, green with magenta in it (vertex colours).
   standard("viaduct.planter", { roughness: 0.9, vertexColors: true }, 0xffffff);
-  standard("bridge.stone", { roughness: 0.88, side: THREE.DoubleSide, vertexColors: true }, 0xb4aca0);
+  patchWeathering(standard("bridge.stone", { roughness: 0.76, side: THREE.DoubleSide, vertexColors: true }, 0xffffff), 0.55);
   // Dressed river-wall stone and paving: vertex colours carry the wet base and coping.
   // The paving's slab texture, laid level on the walls and flat on the promenade.
   standard(
@@ -694,7 +697,9 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
     });
     register("water.foam", foam);
   }
-  standard("bridge.steel", { roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide, vertexColors: true }, 0x9aa0a6);
+  // The coloured topcoat on bridge girders is dielectric. Its linear
+  // reflectance comes from bridge.rs, including the chosen paint colour.
+  standard("bridge.steel", { roughness: 0.3, metalness: 0, side: THREE.DoubleSide, vertexColors: true }, 0xffffff);
   standard("wire", { roughness: 0.55, metalness: 0.3, side: THREE.DoubleSide }, 0x14161a);
   // Railway (docs/transport-infrastructure.md): crushed-stone ballast, concrete
   // sleepers and platforms, station walls, roofs and glass, and rolling stock.
@@ -978,8 +983,9 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
   // --- street furniture and signals ----------------------------------------
   standard("pole.concrete", { roughness: 0.9 }, 0x807c74);
   standard("steel", { roughness: 0.38, metalness: 0.72, envMapIntensity: 0.9 }, 0x9aa0a6);
-  standard("furniture/lamp", { roughness: 0.55, metalness: 0.35 }, 0x74797c);
-  standard("furniture/lamp.double", { roughness: 0.55, metalness: 0.35 }, 0x74797c);
+  for (const key of ["furniture/lamp", "furniture/lamp.double"]) {
+    standard(key, { roughness: 0.42, metalness: 0.35, vertexColors: true }, 0xffffff);
+  }
   // The ornamental lamp: dark painted cast metal, milk-glass buds, red silk.
   standard("furniture/lamp.deco", { roughness: 0.42, metalness: 0.55 }, 0x2c3133);
   standard("furniture/lamp.globe", { roughness: 0.2, emissive: 0xfff1d8, emissiveIntensity: 0.12 }, 0xf1efe8);
@@ -1051,18 +1057,23 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
     }),
   );
 
-  // Signal lenses. One instanced sphere per aspect for the whole city, so a
-  // phase change is a colour write and never a geometry rebuild. `emissive` is
-  // what makes a lit lamp read as a light source rather than a painted dot.
+  // Each lens colour is one draw. The per-instance mask gates emission
+  // while the dark lens retains its own diffuse colour in daylight.
   const lamps: THREE.InstancedMesh[] = [];
   for (let aspect = 0; aspect < 3; aspect += 1) {
     const geometry = new THREE.SphereGeometry(0.17, 10, 8);
     const material = new THREE.MeshStandardMaterial({
       color: ASPECT_OFF[aspect],
       emissive: ASPECT_EMISSIVE[aspect],
-      emissiveIntensity: 0,
+      emissiveIntensity: 3.2,
       roughness: 0.25,
     });
+    material.onBeforeCompile = (shader) => {
+      shader.fragmentShader = shader.fragmentShader.replace(
+        "#include <color_fragment>",
+        "#ifdef USE_COLOR\n totalEmissiveRadiance *= vColor.r;\n#endif",
+      );
+    };
     built.push(material);
     const mesh = new THREE.InstancedMesh(
       geometry,
@@ -1166,7 +1177,10 @@ roughnessFactor = clamp(roughnessFactor + smoothstep(60.0, 700.0, waterDist) * 0
         }
       }
       held.length = 0;
-      for (const lamp of lamps) lamp.geometry.dispose();
+      for (const lamp of lamps) {
+        lamp.dispose();
+        lamp.geometry.dispose();
+      }
     },
   };
 }
@@ -1239,10 +1253,6 @@ export interface CityHandles {
   prototypes: Map<string, { geometry: THREE.BufferGeometry; material: THREE.Material }>;
   /** The signal lens meshes, by aspect. */
   lamps: THREE.InstancedMesh[];
-  /** The prototype geometry for the car, used for the moving traffic fleet. */
-  carBody?: THREE.BufferGeometry;
-  carGlass?: THREE.BufferGeometry;
-  carWheel?: THREE.BufferGeometry;
   vehicleCount: number;
   /** Static (non-instanced) draw pieces; large groups are split into grid cells. */
   statics: THREE.Mesh[];
@@ -1354,6 +1364,13 @@ function geometryFromArrays(arrays: MeshArrays, mesh: SceneMesh): THREE.BufferGe
     // `u8` normalised: four bytes per vertex instead of twelve, and a facade
     // tint needs nowhere near eight bits of headroom to look right.
     geometry.setAttribute("color", new THREE.BufferAttribute(arrays.colors, 4, true));
+  }
+  if (!arrays.colors && (mesh.material === "furniture/lamp" || mesh.material === "furniture/lamp.double")) {
+    // Older cached scenes did not assign a finish per face.
+    const finish = new THREE.Color(0x74797c);
+    const colors = new Float32Array(arrays.positions.length);
+    for (let i = 0; i < colors.length; i += 3) finish.toArray(colors, i);
+    geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
   }
   if (arrays.uvs) geometry.setAttribute("uv", new THREE.BufferAttribute(arrays.uvs, 2));
   geometry.setIndex(new THREE.BufferAttribute(arrays.indices, 1));
@@ -1532,6 +1549,36 @@ function riverMaskMaterial(): THREE.ShaderMaterial {
   return riverMask;
 }
 
+/** Set per-rig illumination in the standalone and streamed city views. */
+export function setSignalLenses(handles: CityHandles, scene: CityScene): void {
+  const transform = new THREE.Matrix4();
+  const colour = new THREE.Color();
+  // The phase array is indexed by rig, even when a head has several
+  // lenses of one colour. Default to red when the phase is missing.
+  for (const lamp of handles.lamps) {
+    lamp.count = 0;
+    lamp.userData.litCount = 0;
+  }
+  for (const [index, rig] of scene.signals.entries()) {
+    const phase = scene.traffic.aspects[index] ?? 0;
+    for (const lamp of rig.lamps) {
+      const target = handles.lamps[lamp.aspect];
+      if (!target || target.count >= target.instanceMatrix.count) {
+        throw new Error(`Invalid signal lens or insufficient capacity for ${rig.id}, aspect ${lamp.aspect}`);
+      }
+      const lit = lamp.aspect === phase;
+      target.setMatrixAt(target.count, transform.makeTranslation(...lamp.position));
+      target.setColorAt(target.count, colour.setScalar(lit ? 1 : 0));
+      target.count += 1;
+      if (lit) target.userData.litCount += 1;
+    }
+  }
+  for (const lamp of handles.lamps) {
+    lamp.instanceMatrix.needsUpdate = true;
+    if (lamp.instanceColor) lamp.instanceColor.needsUpdate = true;
+  }
+}
+
 export function beginCityBuild(
   scene: CityScene,
   materials: MaterialCatalogue,
@@ -1551,8 +1598,6 @@ export function beginCityBuild(
   const lodSets: LodInstanceSet[] = [];
   const chunkCell = options.chunkCellM ?? 0;
   const chunkMin = options.chunkMinTriangles ?? 6000;
-  let carBody: THREE.BufferGeometry | undefined;
-  let carGlass: THREE.BufferGeometry | undefined;
   let finished = false;
   let cancelled = false;
   let meshesDone = 0;
@@ -1609,6 +1654,7 @@ export function beginCityBuild(
           continue;
         }
         const geometry = geometryFromArrays(arrays, mesh);
+        ownedGeometries.push(geometry);
         const target = new THREE.InstancedMesh(geometry, material, Math.max(1, list.count));
         target.name = `${instanceKey}`;
         target.count = list.count;
@@ -1722,25 +1768,6 @@ export function beginCityBuild(
         yield;
       }
     }
-
-    // The moving fleet draws from the same prototype as the parked cars, so a
-    // moving car and a parked car cannot be different vehicles.
-    const carPrototype = instanced.get("car/body");
-    const glassPrototype = instanced.get("car/glass");
-    // Cloned rather than shared: an `InstancedMesh` and a plain `Mesh` may legally
-    // point at one buffer, but then the disposal order decides whether the second
-    // user gets a dangling handle, and two cities in one page would share it.
-    carBody = carPrototype ? carPrototype.geometry.clone() : undefined;
-    carGlass = glassPrototype ? glassPrototype.geometry.clone() : undefined;
-    if (carBody) ownedGeometries.push(carBody);
-    if (carGlass) ownedGeometries.push(carGlass);
-    handles.carBody = carBody;
-    handles.carGlass = carGlass;
-    const wheelPrototype = instanced.get("car/wheel");
-    if (wheelPrototype) {
-      handles.carWheel = wheelPrototype.geometry.clone();
-      ownedGeometries.push(handles.carWheel);
-    }
   }
 
   const generator = run();
@@ -1774,8 +1801,8 @@ export function beginCityBuild(
 }
 
 /** Build a whole scene at once. Prefer `beginCityBuild` from a frame loop. */
-export function buildCityScene(scene: CityScene, materials: MaterialCatalogue): CityHandles {
-  const build = beginCityBuild(scene, materials);
+export function buildCityScene(scene: CityScene, materials: MaterialCatalogue, options: BuildOptions = {}): CityHandles {
+  const build = beginCityBuild(scene, materials, options);
   build.step(Number.POSITIVE_INFINITY);
   return build.handles;
 }

@@ -183,6 +183,7 @@ export class CityLod {
       const limit = this.setRadius[s];
       const minimum = this.setMinimum[s];
       const isTree = set.key.startsWith("tree/");
+      const isCar = set.key.startsWith("car/");
       const isCore = isTree && set.part === "mass";
       const target = set.mesh;
       const dst = target.instanceMatrix.array as Float32Array;
@@ -199,10 +200,13 @@ export class CityLod {
       let nf = 0;
       for (let i = 0; i < set.count; i += 1) {
         const b = i * 4;
-        const dx = bounds[b] - camera.x;
-        const dy = bounds[b + 1] - camera.y;
-        const dz = bounds[b + 2] - camera.z;
-        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - bounds[b + 3];
+        // All parts of one car share a transform. Their individual bounding
+        // spheres would switch the wheels, plates and body separately.
+        const origin = i * 16 + 12;
+        const dx = (isCar ? src[origin] : bounds[b]) - camera.x;
+        const dy = (isCar ? src[origin + 1] : bounds[b + 1]) - camera.y;
+        const dz = (isCar ? src[origin + 2] : bounds[b + 2]) - camera.z;
+        const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - (isCar ? 0 : bounds[b + 3]);
         if (planes) {
           let outside = false;
           for (let k = 0; k < 6; k += 1) {

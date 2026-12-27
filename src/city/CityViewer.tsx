@@ -20,9 +20,11 @@ import {
   RIVER_GROUND_ORDER,
   buildCityScene,
   createMaterials,
+  setSignalLenses,
   decodeFloats,
   foliageMaskTexture,
 } from "./cityScene";
+import { CityLod } from "./cityLod";
 import { framingFromQuery } from "./cameraParam";
 import { createPost } from "./post";
 import { installUniqueTrees } from "../trees/plant";
@@ -217,7 +219,6 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
        * identifies the culprit. It stays in the product because a renderer that
        * cannot be taken apart is a renderer that cannot be debugged.
        */
-      const problems: string[] = [];
       const hidden = new Set(
         (new URLSearchParams(window.location.search).get("hide") ?? "")
           .split(",")
@@ -249,7 +250,7 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
       for (const rig of scene.signals) lampTotal += rig.lamps.length;
       const materials: MaterialCatalogue = createMaterials(scene.textures, lampTotal);
       mark(`materials (${materials.textures.length} textures)`);
-      const handles: CityHandles = buildCityScene(scene, materials);
+      const handles: CityHandles = buildCityScene(scene, materials, { lod: true });
       world.add(handles.group);
       // Trees grown one by one from their own seeds, in place of the prototypes.
       const forest = hidden.has("trees") ? null : installUniqueTrees(handles, scene);
@@ -268,114 +269,15 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
         mark("hiding the sky dome");
         sky.dome.visible = false;
       }
-      if (hidden.has("trees")) {
-        mark("hiding instanced foliage");
-        handles.group.traverse((object) => {
-          if (object.name.startsWith("tree/")) object.visible = false;
-        });
-      }
       mark("geometry");
 
-      // --- traffic and signals ------------------------------------------------
-      // The moving fleet is one instanced mesh per part, positioned every frame
-      // from the poses Rust hands over. The poses arrive already on the lane
-      // graph, so the renderer never computes a route.
+      // Rust already appended the traffic snapshot to the same per-design
+      // part lists as the parked vehicles. Drawing traffic.agents separately
+      // would put a second car over every vehicle in the road.
       const agentCount = scene.traffic.agents.length;
-      const bodyMaterial = materials.get("car/body");
-      const glassMaterial = materials.get("car/glass");
-      const wheelMaterial = materials.get("car/wheel");
-      const fleet = handles.carBody
-        ? new THREE.InstancedMesh(handles.carBody, bodyMaterial, Math.max(1, agentCount))
-        : null;
-      const fleetGlass = handles.carGlass
-        ? new THREE.InstancedMesh(handles.carGlass, glassMaterial, Math.max(1, agentCount))
-        : null;
-      // Wheel geometry already contains all four wheels at the correct axle and
-      // track positions. Draw it as a matching instanced layer so moving cars
-      // retain tyre sidewalls and rims instead of reading as body-only proxies.
-      const fleetWheels = handles.carWheel
-        ? new THREE.InstancedMesh(handles.carWheel, wheelMaterial, Math.max(1, agentCount))
-        : null;
-      if (fleet) {
-        fleet.count = agentCount;
-        fleet.castShadow = true;
-        fleet.receiveShadow = true;
-        fleet.frustumCulled = false;
-        fleet.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        // Body colour per vehicle: mostly white, black, silver and grey, as on a
-        // real Chinese road. Without it the whole fleet is one flat white.
-        const paints = [0xf1f1ee, 0xf1f1ee, 0xf1f1ee, 0x17181a, 0x17181a, 0x17181a, 0x9ea3a8, 0x9ea3a8, 0x5b5e63, 0x8c1c1c, 0x24406f, 0x6b5a44];
-        const paint = new THREE.Color();
-        for (let i = 0; i < agentCount; i += 1) {
-          fleet.setColorAt(i, paint.setHex(paints[(i * 7 + (i >> 2)) % paints.length]));
-        }
-        if (fleet.instanceColor) fleet.instanceColor.needsUpdate = true;
-        world.add(fleet);
-      }
-      if (fleetGlass) {
-        fleetGlass.count = agentCount;
-        fleetGlass.castShadow = false;
-        fleetGlass.frustumCulled = false;
-        fleetGlass.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        world.add(fleetGlass);
-      }
-      if (fleetWheels) {
-        fleetWheels.count = agentCount;
-        fleetWheels.castShadow = true;
-        fleetWheels.receiveShadow = true;
-        fleetWheels.frustumCulled = false;
-        fleetWheels.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
-        world.add(fleetWheels);
-      }
-
-      // Signal lenses: one instanced sphere per aspect, holding every lamp of
-      // that aspect in the city. A phase change is a colour write on one
-      // material, so it costs nothing.
+      setSignalLenses(handles, scene);
       const lampsByAspect = handles.lamps;
-      const lampSlots: number[][] = [[], [], []];
-      for (const rig of scene.signals) {
-        for (const lamp of rig.lamps) {
-          const slot = lampSlots[lamp.aspect] ?? lampSlots[0];
-          slot.push(lamp.position[0], lamp.position[1], lamp.position[2]);
-        }
-      }
-      const lampDummy = new THREE.Object3D();
-      for (let aspect = 0; aspect < lampsByAspect.length; aspect += 1) {
-        const mesh = lampsByAspect[aspect];
-        const slots = lampSlots[aspect];
-        const wanted = slots.length / 3;
-        if (wanted > mesh.count + mesh.instanceMatrix.count) {
-          // `setMatrixAt` past capacity is a silent no-op, so this is checked
-          // rather than assumed. See `createMaterials`.
-          problems.push(
-            `${wanted} signal lamps of aspect ${aspect} exceed the mesh capacity of ` +
-              `${mesh.instanceMatrix.count}`,
-          );
-        }
-        mesh.count = wanted;
-        for (let index = 0; index < wanted; index += 1) {
-          lampDummy.position.set(slots[index * 3], slots[index * 3 + 1], slots[index * 3 + 2]);
-          lampDummy.updateMatrix();
-          mesh.setMatrixAt(index, lampDummy.matrix);
-        }
-        mesh.instanceMatrix.needsUpdate = true;
-        world.add(mesh);
-      }
-
-      const applyAspects = (aspects: number[]) => {
-        for (let rig = 0; rig < scene.signals.length; rig += 1) {
-          const aspect = aspects[rig] ?? 0;
-          const material = lampsByAspect[aspect]?.material as
-            | THREE.MeshStandardMaterial
-            | undefined;
-          if (!material) continue;
-          // A lit lamp is a light source; an unlit one is just its own dark
-          // colour. Driving both from one number is why signals used to be
-          // either invisible or painted on.
-          material.emissiveIntensity = aspect === 3 ? 0 : 3.2;
-        }
-      };
-      applyAspects(scene.traffic.aspects);
+      if (!hidden.has("lamps")) world.add(...lampsByAspect);
 
       // --- camera -------------------------------------------------------------
       const camera = new THREE.PerspectiveCamera(
@@ -392,6 +294,17 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
       sky.follow(camera);
       lighting.focus(lookAt, chosen.radius);
 
+      // This camera is fixed. Select one representation per vehicle once,
+      // using the same distance rules as the streamed terrain viewer.
+      const lod = new CityLod(handles);
+      lod.update(camera.position, camera.getWorldDirection(new THREE.Vector3()), null, chosen.radius);
+      if (hidden.has("cars") || hidden.has("trees")) {
+        handles.group.traverse((object) => {
+          if ((hidden.has("cars") && object.name.startsWith("car/"))
+            || (hidden.has("trees") && object.name.startsWith("tree/"))) object.visible = false;
+        });
+      }
+
       // The post chain (GTAO + bloom + ACES output) is where geometry stops
       // reading as floating cardboard. It is the most expensive part of the
       // frame after the environment bake, so the cheap audit path skips it.
@@ -404,7 +317,6 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
       mark(post ? "post" : "post skipped (cheap)");
 
       // --- loop ---------------------------------------------------------------
-      const dummy = new THREE.Object3D();
       const started = performance.now();
       let frame = 0;
       /**
@@ -419,46 +331,6 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
        * screenshot match the window.
        */
       let sizedAt = 0;
-
-      const drawFleet = (poses: CityScene["traffic"]["agents"]) => {
-        if (!fleet) return;
-        for (let index = 0; index < poses.length; index += 1) {
-          const pose = poses[index];
-          dummy.position.set(pose.x, pose.y, pose.z);
-          /**
-           * `heading` arrives as a three.js Y-Euler, derived in Rust as
-           * `atan2(-z, x)` to match this renderer's own axis convention.
-           *
-           * It used to arrive as a compass bearing, and this applied
-           * `-heading + PI/2` to convert. That compensation is now *wrong* — it
-           * rotated every vehicle a further quarter turn, so traffic drove along
-           * the kerb rather than in its lane. The conversion belongs in the layer
-           * that knows the frame, and it is now there.
-           */
-          dummy.rotation.set(0, pose.heading, 0);
-          dummy.scale.set(1, 1, 1);
-          dummy.updateMatrix();
-          fleet.setMatrixAt(index, dummy.matrix);
-          if (fleetGlass) fleetGlass.setMatrixAt(index, dummy.matrix);
-          if (fleetWheels) fleetWheels.setMatrixAt(index, dummy.matrix);
-        }
-        fleet.instanceMatrix.needsUpdate = true;
-        if (fleetGlass) fleetGlass.instanceMatrix.needsUpdate = true;
-        if (fleetWheels) fleetWheels.instanceMatrix.needsUpdate = true;
-      };
-      drawFleet(scene.traffic.agents);
-
-      const cores: THREE.Object3D[] = [];
-      handles.group.traverse((object) => {
-        if (object.userData.part === "mass") cores.push(object);
-      });
-      const coreDistance = camera.position.distanceTo(lookAt);
-      const coreFade = Math.min(1, Math.max(0, (coreDistance - 200) / 100));
-      for (const core of cores) {
-        core.visible = coreFade > 0.01;
-        const material = (core as THREE.Mesh).material as THREE.Material | undefined;
-        if (material) material.opacity = coreFade * coreFade * (3 - 2 * coreFade);
-      }
 
       const tick = () => {
         if (disposed) return;
@@ -491,6 +363,7 @@ export function CityViewer({ scene, preset = "street", onReady }: CityViewerProp
             vehicles: agentCount,
             signals: scene.signals.length,
             lamps: lampsByAspect.map((mesh) => mesh.count),
+            litLamps: lampsByAspect.map((mesh) => mesh.userData.litCount),
             exposure: renderer.toneMappingExposure,
             sun: SUN_DIR.toArray(),
             /**
