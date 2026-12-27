@@ -445,8 +445,17 @@ pub(crate) fn shell(
         }
         _ => {
             parapet(&plan, top, 1.2, top_paint, builder);
-            if signed_area(&plan).abs() > 90.0 {
-                roofscape::roofscape(building, true, &plan, top, builder);
+            let mut layout = roofscape::RoofLayout::new(&plan, frame.as_ref());
+            if let Some(layout) = &mut layout {
+                if let Some(frame) = &frame
+                    && (matches!(crown, Crown::Hip | Crown::NewChinese)
+                        || (crown == Crown::Frame && building.floors >= 9))
+                {
+                    layout.exclude(cn_crowns::core_of(frame));
+                }
+                if signed_area(&plan).abs() > 90.0 {
+                    layout.populate(building, true, top, builder);
+                }
             }
             if let Some(frame) = &frame {
                 match crown {
@@ -461,8 +470,10 @@ pub(crate) fn shell(
                     }
                     _ => {}
                 }
-                if design.solar {
-                    cn_crowns::solar_heaters(frame, top, id, SUN_PLAN, builder);
+                if design.solar
+                    && let Some(layout) = &mut layout
+                {
+                    cn_crowns::solar_heaters(frame, layout, top, id, SUN_PLAN, builder);
                 }
             }
         }
@@ -496,7 +507,7 @@ fn dress_wall(ctx: &Ctx, elevation: &Elevation, map: &WallMap, builder: &mut Mes
                 Part::Window { sill, head, .. } if ctx.design.cages => {
                     cage_stack(ctx, elevation, map, sill, head, p0, p1, ua, ub, builder);
                 }
-                Part::Wall if span.x1 - span.x0 >= 0.55 && ctx.design.hung_ac > 0.0 => {
+                Part::Wall if p0.distance(p1) >= 0.86 && ctx.design.hung_ac > 0.0 => {
                     // Condensers hung on the wall between windows, wherever
                     // the tenant drilled.
                     for s in 0..ctx.storeys {
@@ -1058,6 +1069,7 @@ mod tests {
             podium_height_metres: 0.0,
             window_bays: 0,
             balcony_bays: 0,
+            recipe: None,
             entrance_count: 1,
         };
         let (_, rows_a) = design_of(&a, &mut table);

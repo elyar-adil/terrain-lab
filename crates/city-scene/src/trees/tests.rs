@@ -22,6 +22,110 @@ fn city() -> urban::ModernCity {
     city_in(CityStyle::ChineseModern)
 }
 
+#[test]
+#[ignore = "Set SURVEY_CITY to a generated city.json with a tree inventory"]
+fn inspect_survey_inventory() {
+    let path = std::env::var_os("SURVEY_CITY").expect("SURVEY_CITY");
+    let city: urban::ModernCity = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let network = derive(
+        &city.nodes, &city.sd_roads, &city.hd_roads, city.frame, JunctionSpec::default(), city.seed,
+    );
+    let mut builder = MeshBuilder::new();
+    let report = super::plant_with_survey(
+        &network, &[], &city.buildings, &[], &[], None, 0., city.frame, &super::prototype_set_all(),
+        &mut builder, city.seed, city.style, &city.climate, &city.tree_survey,
+    );
+    let s = report.survey;
+    eprintln!("{}", serde_json::to_string(&s).unwrap());
+    assert!(s.original > 0);
+    assert_eq!(s.original, s.unchanged + s.corrected + s.skipped_ids.len());
+    assert_eq!(s.corrected, s.corrections.len());
+    for (id, from, to) in s.corrections {
+        let t = city.tree_survey.trees.iter().find(|t| t.id == id).unwrap();
+        assert_eq!(t.position, from);
+        assert!(city.tree_survey.covers(to));
+        assert!((from[0] - to[0]).hypot(from[1] - to[1]) <= t.position_uncertainty_m.unwrap());
+    }
+}
+
+fn crown_estimate(id: &str, position: [f32; 2], radius: f32) -> urban::SurveyTree {
+    urban::SurveyTree {
+        id: id.into(),
+        position,
+        height_m: 9.,
+        crown_diameter_m: 5.,
+        species: "yu-shu".into(),
+        species_confirmed: false,
+        source: urban::TreeSource::VideoEstimate,
+        position_uncertainty_m: Some(radius),
+        evidence: vec![urban::TreeEvidence {
+            video: "test".into(),
+            feature: urban::TreeFeature::Crown,
+            frame: 10,
+            pixel: [320, 240],
+        }],
+    }
+}
+
+#[test]
+fn survey_estimates_respect_island_and_kerb_and_fixed_roots() {
+    let mut network = crate::network::Network::default();
+    let ring = (0..96).map(|i| {
+        let a = i as f32 * super::TAU / 96.;
+        Vec2::new(a.cos(), a.sin()) * 35.
+    }).collect();
+    network.junctions.push(crate::network::Junction {
+        node: 0, kind: urban::JunctionKind::Roundabout, roundabout: true,
+        centre: Vec2::ZERO, y: 0., radius: 40., circle: 35., island: 25.,
+        ports: vec![], ring, walk_ring: vec![], corners: vec![], warnings: vec![],
+    });
+    let mut trees = vec![
+        crown_estimate("inside", [12., 0.], 3.),
+        crown_estimate("island", [26., 0.], 3.),
+        crown_estimate("kerb", [0., 34.], 2.),
+        crown_estimate("too far", [0., -30.], 4.),
+        crown_estimate("survey", [-34., 0.], 4.),
+        crown_estimate("manual", [34., 0.], 4.),
+        crown_estimate("base", [0., -34.], 4.),
+    ];
+    trees[4].source = urban::TreeSource::FieldSurvey;
+    trees[5].source = urban::TreeSource::Design;
+    trees[6].evidence[0].feature = urban::TreeFeature::TrunkBase;
+    let survey = urban::TreeSurvey {
+        areas: vec![urban::TreeSurveyArea {
+            id: "island".into(),
+            polygon: vec![[-40., -40.], [40., -40.], [40., 40.], [-40., 40.]],
+        }],
+        trees,
+        ..Default::default()
+    };
+    survey.validate().unwrap();
+    let original = survey.clone();
+    let frame = urban::CityFrameInfo {
+        origin: urban::Point { x_km: 0., y_km: 0. }, rotation_radians: 0.,
+    };
+    let mut builder = MeshBuilder::new();
+    let stats = super::plant_with_survey(
+        &network, &[], &[], &[], &[], None, 0., frame, &super::prototype_set_all(), &mut builder,
+        42, CityStyle::WesternMixed, &Default::default(), &survey,
+    ).survey;
+    assert_eq!(original, survey);
+    assert_eq!((stats.original, stats.unchanged, stats.corrected), (7, 1, 2));
+    assert_eq!((stats.no_valid_root, stats.fixed_conflicts), (1, 3));
+    assert_eq!(stats.skipped_ids[0], ("too far".into(), "noValidRoot"));
+    let trees: Vec<_> = builder.build().instances.into_iter()
+        .filter(|g| g.key.starts_with("tree/")).flat_map(|g| g.instances).collect();
+    assert!(trees.iter().any(|t| [t.x, t.z] == [12., 0.]));
+    for (id, from, to) in stats.corrections {
+        let q = Vec2::new(to[0], to[1]);
+        let radius = survey.trees.iter().find(|t| t.id == id).unwrap().position_uncertainty_m.unwrap();
+        assert!(q.distance(Vec2::new(from[0], from[1])) <= radius);
+        assert!(if id == "kerb" { q.length() > 35.5 } else { q.length() < 24.5 });
+        assert!(trees.iter().any(|t| [t.x, t.z] == to));
+    }
+    assert!(trees.iter().all(|t| t.x.hypot(t.z) < 25. || t.x.hypot(t.z) > 35.));
+}
+
 /// The fixture city in a given style. Seed and size are the tree tests' own.
 fn city_in(style: CityStyle) -> urban::ModernCity {
     generate_modern_chinese_city(ModernChinaSpec {
@@ -85,6 +189,134 @@ fn planted(
         .filter(|list| list.key.starts_with("tree/"))
         .collect();
     (output, lists)
+}
+
+#[test]
+fn survey_roots_clear_widened_lanes_and_preserve_medians() {
+    let city = city();
+    let mut network = derive(
+        &city.nodes, &city.sd_roads, &city.hd_roads, city.frame, JunctionSpec::default(), city.seed,
+    );
+    network.junctions.clear();
+    network.roads.truncate(1);
+    let road = &mut network.roads[0];
+    road.carriageway = crate::math::Path::flat(vec![Vec2::ZERO, Vec2::new(150., 0.)]);
+    road.layer = 0;
+    road.walk_start = true;
+    road.section = urban::cross_section(urban::ModernRoadClass::Arterial);
+    road.section.median_metres = 6.;
+    road.section.width_metres = road.section.derived_width();
+    road.widen = [
+        crate::network::Widening { width: 3.25, hold: 35., taper: 25. },
+        Default::default(),
+    ];
+    let half = road.half_width();
+    let sites = super::survey::Sites::new(&network, &[], city.frame);
+    let mut stats = super::SurveyPlacementStats::default();
+    let mut survey = urban::TreeSurvey {
+        areas: vec![urban::TreeSurveyArea {
+            id: "approach".into(),
+            polygon: vec![[0., -40.], [150., -40.], [150., 40.], [0., 40.]],
+        }],
+        ..Default::default()
+    };
+    let median = crown_estimate("median", [40., 0.], 1.);
+    let crossing = crown_estimate("crossing", [2., 0.], 1.);
+    let lane = crown_estimate("added lane", [24., -half - 1.], 3.);
+    assert_eq!(sites.resolve(&median, 0.2, &survey, &mut stats), Some(Vec2::new(40., 0.)));
+    assert!(sites.resolve(&crossing, 0.2, &survey, &mut stats).is_none());
+    let fixed = sites.resolve(&lane, 0.2, &survey, &mut stats).unwrap();
+    assert!(fixed.y <= -half - 3.25 - 0.625);
+    assert!(fixed.distance(Vec2::new(24., -half - 1.)) <= 3.);
+    // Cutting the survey boundary through the lane removes the only legal site.
+    survey.areas[0].polygon[0][1] = -half - 2.;
+    survey.areas[0].polygon[1][1] = -half - 2.;
+    assert!(sites.resolve(&lane, 0.2, &survey, &mut stats).is_none());
+    assert_eq!((stats.unchanged, stats.corrected, stats.no_valid_root), (1, 1, 2));
+}
+
+#[test]
+fn boulevard_verges_are_staggered_and_respect_survey_clearings() {
+    let city = city();
+    let generated = derive(
+        &city.nodes,
+        &city.sd_roads,
+        &city.hd_roads,
+        city.frame,
+        JunctionSpec::default(),
+        city.seed,
+    );
+    let mut road = generated
+        .roads
+        .into_iter()
+        .find(|r| r.class == urban::ModernRoadClass::Arterial && r.layer == 0 && !r.oneway)
+        .unwrap();
+    road.id = 2;
+    road.carriageway = crate::math::Path::flat(vec![Vec2::ZERO, Vec2::new(160., 0.)]);
+    road.widen = Default::default();
+    road.section.median_metres = 7.6;
+    road.section.sidewalk_metres = 6.5;
+    road.section.width_metres = road.section.derived_width();
+    let half = road.half_width();
+    let mut network = crate::network::Network::default();
+    network.roads.push(road);
+    let prototypes = super::prototype_set_all();
+    let plant = |survey: &urban::TreeSurvey| {
+        let mut builder = MeshBuilder::new();
+        super::plant_with_survey(
+            &network,
+            &[],
+            &[],
+            &[],
+            &[],
+            None,
+            0.,
+            city.frame,
+            &prototypes,
+            &mut builder,
+            284735,
+            CityStyle::ChineseModern,
+            &urban::SiteClimate {
+                temperature_c: 8.1,
+                moisture: 0.22,
+                elevation_m: 520.,
+                snow: 0.03,
+                coast_km: 1800.,
+            },
+            survey,
+        );
+        let mut trees: Vec<_> = builder
+            .build()
+            .instances
+            .into_iter()
+            .filter(|g| g.key.starts_with("tree/"))
+            .flat_map(|g| g.instances)
+            .map(|t| (t.x, t.z, t.scale_x, t.scale_y))
+            .collect();
+        trees.sort_by(|a, b| a.0.total_cmp(&b.0));
+        trees
+    };
+    let mut trees = plant(&Default::default());
+    assert!(trees.len() >= 20);
+    assert!(trees.iter().filter(|t| t.2 > t.3).count() > trees.len() / 2);
+    assert!(trees.windows(2).all(|p| p[0].0 != p[1].0));
+    for side in [-1., 1.] {
+        let row: Vec<_> = trees.iter().filter(|t| t.1 * side > 0.).collect();
+        assert!(
+            row.iter()
+                .all(|t| (0.85..1.25).contains(&(t.1.abs() - half)))
+        );
+        assert!(row.windows(2).all(|p| p[1].0 - p[0].0 >= 5.649));
+    }
+    let clearing = urban::TreeSurvey {
+        areas: vec![urban::TreeSurveyArea {
+            id: "clearing".into(),
+            polygon: vec![[35., 0.], [100., 0.], [100., 50.], [35., 50.]],
+        }],
+        ..Default::default()
+    };
+    trees.retain(|t| !clearing.covers([t.0, t.1]));
+    assert_eq!(trees, plant(&clearing));
 }
 
 /// The palm-like species: a flat umbrella of pinnate fronds on a bare, clear

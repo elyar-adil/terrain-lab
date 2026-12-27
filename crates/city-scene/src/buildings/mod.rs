@@ -45,6 +45,8 @@
 pub(crate) mod cn_commercial;
 mod cn_crowns;
 mod cn_kit;
+mod forecourt;
+mod frontage;
 pub(crate) mod cn_residential;
 mod cn_shopsigns;
 pub(crate) mod details;
@@ -729,22 +731,24 @@ pub fn build_among(
     }
     // A compound's drive is cut out of its plot's ground and laid level with
     // it, as every ground layer is: one surface over each point.
-    let mut drives: std::collections::HashMap<u32, Vec<Vec<Vec2>>> =
-        std::collections::HashMap::new();
+    let mut drives: std::collections::BTreeMap<u32, Vec<Vec<Vec2>>> =
+        std::collections::BTreeMap::new();
     for compound in compounds {
         drives
             .entry(compound.parcel_id)
             .or_default()
             .extend(drive_pieces(compound, frame));
     }
+    let courts = forecourt::build(buildings, frame, streets, &drives, builder);
     for parcel in parcels {
         let ring = ring_of(&parcel.ring, frame);
         if ring.len() < 3 {
             continue;
         }
-        // What the parcel's ground gives way to: the streets, and its drives.
+        // Keep one ground surface under streets, forecourts and drives.
         let cuts: Vec<Vec<Vec2>> = streets
             .iter()
+            .chain(&courts)
             .cloned()
             .chain(drives.get(&parcel.id).into_iter().flatten().cloned())
             .collect();
@@ -795,10 +799,33 @@ pub fn build_among(
         }
         draw_field(field, &ring, builder);
     }
-    let podiums = podiums_of(buildings, frame, style, &mut table);
-    for (building, podium) in buildings.iter().zip(podiums) {
-        let ring = ring_of(&building.footprint, frame);
-        if ring.len() < 3 || on_a_street(&ring, streets) {
+    // Measure only shells that will be drawn. A large shop may cross the
+    // footway even when the narrower tower on its roof is clear of it.
+    let standing: Vec<_> = buildings
+        .iter()
+        .filter_map(|building| {
+            let ring = ring_of(&building.footprint, frame);
+            (ring.len() >= 3 && !on_a_street(&ring, streets)).then_some((building, ring))
+        })
+        .collect();
+    // Measuring procedural podiums allocates facade rows. Keep those temporary
+    // rows separate when authored elevations need first use of vertex alpha.
+    let authored = standing.iter().any(|(b, _)| b.recipe.is_some());
+    let mut measures = FacadeTable::new();
+    let podiums = podiums_of(
+        &standing,
+        style,
+        if authored { &mut measures } else { &mut table },
+    );
+    for ((building, ring), &podium) in standing.iter().zip(&podiums) {
+        if let Some(recipe) = &building.recipe {
+            builder.ambient_tint = Some(building_tint(building.id));
+            cn_commercial::configured_shell(building, ring, recipe, podium, &mut table, builder);
+            builder.ambient_tint = None;
+        }
+    }
+    for ((building, ring), podium) in standing.into_iter().zip(podiums) {
+        if building.recipe.is_some() {
             continue;
         }
         builder.ambient_tint = Some(building_tint(building.id));
@@ -965,46 +992,40 @@ fn compound_ground(
 /// podium.  Only the Chinese shells read this; a podium they cannot measure (one
 /// the generic shell builds) is ignored.
 fn podiums_of(
-    buildings: &[ModernBuilding],
-    frame: CityFrameInfo,
+    buildings: &[(&ModernBuilding, Vec<Vec2>)],
     style: CityStyle,
     table: &mut FacadeTable,
 ) -> Vec<Option<(f32, u16)>> {
     if style != CityStyle::ChineseModern {
         return vec![None; buildings.len()];
     }
-    let rings: Vec<Vec<Vec2>> = buildings
+    let extents: Vec<Option<[f32; 4]>> = buildings
         .iter()
-        .map(|building| ring_of(&building.footprint, frame))
+        .map(|(_, ring)| roofscape::ring_extent(ring))
         .collect();
-    let extents: Vec<Option<[f32; 4]>> = rings
+    let areas: Vec<f32> = buildings
         .iter()
-        .map(|ring| roofscape::ring_extent(ring))
+        .map(|(_, ring)| signed_area(ring).abs())
         .collect();
-    let areas: Vec<f32> = rings.iter().map(|ring| signed_area(ring).abs()).collect();
     let mut podiums = Vec::with_capacity(buildings.len());
-    for (index, building) in buildings.iter().enumerate() {
-        if rings[index].len() < 3 {
-            podiums.push(None);
-            continue;
-        }
-        let centre = crate::math::ring_centroid(&rings[index]);
+    for (index, (building, ring)) in buildings.iter().enumerate() {
+        let centre = crate::math::ring_centroid(ring);
         let mut best: Option<(f32, u16)> = None;
-        for (other, under) in buildings.iter().enumerate() {
+        for (other, (under, footprint)) in buildings.iter().enumerate() {
             let contains = other != index
                 && under.floors < building.floors
                 && areas[other] > areas[index] * 1.15
                 && extents[other].is_some_and(|e| {
                     centre.x >= e[0] && centre.x <= e[2] && centre.y >= e[1] && centre.y <= e[3]
                 })
-                && crate::math::point_in_ring(centre, &rings[other]);
+                && crate::math::point_in_ring(centre, footprint);
             if !contains {
                 continue;
             }
-            let top = if cn_residential::applies(under) {
+            let top = if under.recipe.is_some() { level::GROUND + under.height_metres } else if cn_residential::applies(under) {
                 cn_residential::roof_height(under, table)
             } else if cn_commercial::applies(under) {
-                cn_commercial::roof_height(under, &rings[other], table)
+                cn_commercial::roof_height(under, footprint, table)
             } else {
                 continue;
             };
@@ -1624,18 +1645,96 @@ mod tests {
         );
     }
 
-    /// A city has shop storeys and non-shop ground floors.  In the Chinese
-    /// style the shop storey is the `cnshop/` run and a residential block's
-    /// raised ground floor is its own elevation, so either family counts.
+    fn configured_block(frame: CityFrameInfo, id: u32, half: f32, floors: u16) -> ModernBuilding {
+        let mut building: ModernBuilding = serde_json::from_value(serde_json::json!({
+            "id":id,"parcelId":1,"footprint":[],"heightMetres":3.5 * f32::from(floors),
+            "floors":floors,"useType":"commercial","roof":"flat","facade":"stoneCivic",
+            "podiumHeightMetres":0.,"windowBays":3,"balconyBays":0,"entranceCount":1,
+            "recipe":{"skin":"grid","storeyMetres":3.5,"bayMetres":3.,
+            "cladding":[0.8,0.8,0.8],"tint":[0.2,0.2,0.2],"weather":0.1}
+        })).unwrap();
+        building.footprint = vec![
+            frame.to_world(-half, -half),
+            frame.to_world(-half, half),
+            frame.to_world(half, half),
+            frame.to_world(half, -half),
+        ];
+        building
+    }
+
+    #[test]
+    fn skipped_podium_leaves_tower_walls_on_the_ground() {
+        let frame = CityFrameInfo {
+            origin: Point { x_km: 0., y_km: 0. },
+            rotation_radians: 0.,
+        };
+        let tower = configured_block(frame, 1, 6., 12);
+        let podium = configured_block(frame, 2, 12., 2);
+        let buildings = [tower, podium];
+        let street = vec![
+            Vec2::new(10., -20.), Vec2::new(15., -20.),
+            Vec2::new(15., 20.), Vec2::new(10., 20.),
+        ];
+        let base = |streets: &[Vec<Vec2>]| {
+            let mut builder = MeshBuilder::new();
+            build_among(&[], &[], &buildings, &[], &[], frame, CityStyle::ChineseModern,
+                streets, &mut builder);
+            let scene = builder.build();
+            let walls = scene.meshes.iter().find(|m| m.material == "cnfacade").unwrap();
+            walls.positions.chunks_exact(3)
+                .filter(|p| p[0].abs().max(p[2].abs()) < 7.)
+                .map(|p| p[1]).reduce(f32::min).unwrap()
+        };
+        assert_eq!(base(&[]), level::GROUND + buildings[1].height_metres);
+        assert_eq!(base(&[street]), level::GROUND);
+    }
+
+    #[test]
+    fn configured_facade_overflow_keeps_its_bays_and_roof_height() {
+        use crate::facades::cn_grammar::{MAX_ROWS, OfficeSkin};
+        let frame = CityFrameInfo {
+            origin: Point { x_km: 0., y_km: 0. },
+            rotation_radians: 0.,
+        };
+        let building = configured_block(frame, 1, 6., 3);
+        let ring = ring_of(&building.footprint, frame);
+        let recipe = building.recipe.as_ref().unwrap();
+        let mut table = FacadeTable::new();
+        let mut other = recipe.clone();
+        for i in 0..MAX_ROWS {
+            other.bay_metres = 4. + i as f32 * 0.01;
+            assert_eq!(table.configured(&other, OfficeSkin::Grid).1, Some(i as u8));
+        }
+        assert_eq!(table.configured(&other, OfficeSkin::Grid).1, Some(255));
+        assert_eq!(table.configured(recipe, OfficeSkin::Grid).1, None);
+        let mut builder = MeshBuilder::new();
+        cn_commercial::configured_shell(&building, &ring, recipe, None, &mut table, &mut builder);
+        assert_eq!(builder.index_count("cnfacade"), 0);
+        assert_eq!(table.len(), MAX_ROWS);
+        let scene = builder.build();
+        let glass = scene.meshes.iter().find(|m| m.material == "cnres.glass").unwrap();
+        // Four bays on each of four edges, for each of three storeys.
+        for floor in 0..building.floors {
+            let base = level::GROUND + f32::from(floor) * recipe.storey_metres;
+            for y in [base + 0.76, base + recipe.storey_metres - 0.44] {
+                let corners = glass.positions.chunks_exact(3)
+                    .filter(|p| (p[1] - y).abs() < 0.001)
+                    .count();
+                assert_eq!(corners, 4 * 4 * 2);
+            }
+        }
+    }
+
     /// A tower over a shop podium (商住楼) starts on the podium's roof: the plan
     /// emits the pair as two buildings, and the tower is found standing on the
     /// podium rather than rising through it from the pavement.
     #[test]
     fn towers_on_podiums_start_at_the_podium_roof() {
         let city = city();
+        let buildings: Vec<_> = city.buildings.iter()
+            .map(|b| (b, ring_of(&b.footprint, city.frame))).collect();
         let podiums = podiums_of(
-            &city.buildings,
-            city.frame,
+            &buildings,
             urban::CityStyle::ChineseModern,
             &mut FacadeTable::new(),
         );
@@ -1653,6 +1752,9 @@ mod tests {
         }
     }
 
+    /// A city has shop storeys and non-shop ground floors. In the Chinese
+    /// style the shop storey is the `cnshop/` run and a residential block's
+    /// raised ground floor is its own elevation, so either family counts.
     #[test]
     fn every_building_gets_a_ground_floor() {
         let groups = built().meshes;
@@ -1933,7 +2035,12 @@ mod tests {
     /// (`parking.rs`).
     /// And again when the cars became a fleet of generated designs, each with
     /// more parts and its own share of the street (`car/`).
-    const WESTERN_MIXED_LAYER_HASH: u64 = 12_856_518_276_017_135_168;
+    /// Updated for the shared roof planner. The western towers now place
+    /// equipment on the exposed terraces and the final crown only.
+    /// The revised fleet mix and saloon design changed the parked car
+    /// instances included in this layer. Restoring the old fleet reproduced
+    /// the previous hash with the same building geometry.
+    const WESTERN_MIXED_LAYER_HASH: u64 = 12_741_608_237_024_651_077;
 
     #[test]
     fn western_mixed_building_layer_is_bit_identical() {

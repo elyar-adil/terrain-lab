@@ -186,11 +186,13 @@ pub(crate) fn shell(
         let podium_top = dress(
             &plan,
             kind,
-            &stack.podium_skin,
+            &stack.podium_skin.0,
+            Some(stack.podium_skin.1),
             base,
             stack.podium,
             stone,
             id,
+            None,
             builder,
         );
         builder.ground_uv("roof", &plan, podium_top, None);
@@ -198,17 +200,20 @@ pub(crate) fn shell(
         let inset = inset_ring(&plan, 3.0);
         if signed_area(&inset).abs() > 200.0 {
             shaft_ring = inset;
+            roofscape::podium_deck_props(building, &plan, &shaft_ring, podium_top, builder);
         }
         base = podium_top;
     }
     let top = dress(
         &shaft_ring,
         stack.skin,
-        &stack.shaft_skin,
+        &stack.shaft_skin.0,
+        Some(stack.shaft_skin.1),
         base,
         stack.shaft,
         stone,
         id,
+        None,
         builder,
     );
 
@@ -244,25 +249,124 @@ pub(crate) fn shell(
     top
 }
 
+/// An authored bay grid fits whole modules to each edge, keeping the original
+/// footprint even on short returns. The entrance index is in input winding.
+pub(crate) fn configured_shell(
+    building: &ModernBuilding,
+    ring: &[Vec2],
+    r: &urban::BuildingRecipe,
+    podium: Option<(f32, u16)>,
+    table: &mut FacadeTable,
+    builder: &mut MeshBuilder,
+) -> f32 {
+    use urban::FacadeSkin;
+    let skin = match r.skin {
+        FacadeSkin::Grid => OfficeSkin::Grid,
+        FacadeSkin::Ribbon => OfficeSkin::Ribbon,
+        FacadeSkin::Curtain => OfficeSkin::Curtain,
+    };
+    let mut plan = ring.to_vec();
+    let reverse = signed_area(&plan) > 0.;
+    if reverse {
+        plan.reverse();
+    }
+    let top = level::GROUND + building.height_metres;
+    let (base, below) = podium.filter(|(y, n)| *y < top && *n < building.floors)
+        .unwrap_or((level::GROUND, 0));
+    if below == 0 {
+        for (a, b) in plan.iter().zip(plan.iter().cycle().skip(1)) {
+            builder.wall("wall.render", *a, *b, level::PLINTH, level::GROUND, None);
+        }
+    }
+    if r.retail && below == 0 && building.height_metres > GROUND_STOREY_M + 1. {
+        ground_shops(&plan, building, builder);
+        super::frontage::retail(&plan, ring, top, r, builder);
+    } else {
+        // Occupied floors on the podium span the remaining measured height.
+        let mut shaft = r.clone();
+        let floors = building.floors - below;
+        shaft.storey_metres = (top - base) / f32::from(floors);
+        let (elevation, row) = table.configured(&shaft, skin);
+        dress(&plan, skin, &elevation, row, base, floors as u32, r.cladding, building.id, r.fin_depth, builder);
+    }
+    builder.ground_uv("roof", &plan, top, None);
+    parapet(&plan, top, 0.93, r.cladding, builder);
+    if r.screen_metres > 0. {
+        super::frontage::screen(ring, top, r, builder);
+    }
+    let n = ring.len();
+    let edge = r.entrance_edge.filter(|e| *e < n).unwrap_or_else(|| {
+        (0..n)
+            .max_by(|&a, &b| {
+                ring[a]
+                    .distance(ring[(a + 1) % n])
+                    .total_cmp(&ring[b].distance(ring[(b + 1) % n]))
+            })
+            .unwrap()
+    });
+    let (a, b) = (ring[edge], ring[(edge + 1) % n]);
+    let length = a.distance(b);
+    if below == 0 && !r.retail && length > 3.2 {
+        let along = (b - a) / length;
+        let out = along.left_normal() * if reverse { -1. } else { 1. };
+        let mid = (a + b) * 0.5;
+        let y = level::GROUND;
+        let h = r.storey_metres.min(4.8) - 0.18;
+        let width = (length * 0.37).clamp(1.4, r.bay_metres.max(1.5).min(4.5));
+        let mut layer = |material: &str, half: f32, depth: f32, low: f32, high: f32| {
+            projection(
+                builder,
+                material,
+                None,
+                mid - along * half,
+                mid + along * half,
+                out,
+                depth,
+                y + low,
+                y + high,
+                None,
+            );
+        };
+        layer("trim.dark", width, 0.42, 0., h);
+        layer("cnres.glass", width - 0.12, 0.45, 0.04, h - 0.15);
+        layer("trim.light", 0.035, 0.48, 0.04, h - 0.15);
+        if r.canopy_metres > 0. {
+            layer(
+                "trim.light",
+                (width + 1.2).min(length * 0.49),
+                r.canopy_metres,
+                h - 0.18,
+                h + 0.04,
+            );
+        }
+    }
+    if signed_area(&plan).abs() > 120. {
+        roofscape::roofscape(building, false, &plan, top, builder);
+    }
+    super::details::downpipe(&plan, base, top, building.id, builder);
+    top
+}
+
 /// Wrap a ring in an elevation for `storeys` storeys from `base`, with the
 /// relief its skin calls for.  Returns the height of its top.
 #[allow(clippy::too_many_arguments)]
 fn dress(
     ring: &[Vec2],
     skin: OfficeSkin,
-    (elevation, row): &(Elevation, u8),
+    elevation: &Elevation,
+    row: Option<u8>,
     base: f32,
     storeys: u32,
     stone: [f32; 3],
     id: u32,
+    fin_depth: Option<f32>,
     builder: &mut MeshBuilder,
 ) -> f32 {
     let storey_m = elevation.storey_m;
     let top = base + storeys as f32 * storey_m;
     let tint = wall_tint(stone);
-    let centre = ring_centroid(ring);
-    let fins = skin == OfficeSkin::Curtain && hash_u32(id, 311, 5) < 0.6;
-    let white_fins = hash_u32(id, 313, 5) < 0.5;
+    let fins = skin == OfficeSkin::Curtain && fin_depth.map_or(hash_u32(id, 311, 5) < 0.6, |d| d > 0.);
+    let white_fins = fin_depth.is_some() || hash_u32(id, 313, 5) < 0.5;
     let mut u_run = 0.0;
     for index in 0..ring.len() {
         let a = ring[index];
@@ -272,7 +376,7 @@ fn dress(
             continue;
         }
         let along = (b - a) / length;
-        let out = edge_out(a, b, centre);
+        let out = along.left_normal();
         let units = (length / elevation.width).round().max(1.0) as u32;
         let map = WallMap {
             a,
@@ -285,7 +389,11 @@ fn dress(
         };
         u_run += units as f32 * elevation.width;
         let u1 = map.u0 + length * map.u_per_m;
-        facade_wall(builder, &map, b, base, 0, storeys, *row, tint);
+        if let Some(row) = row {
+            facade_wall(builder, &map, b, base, 0, storeys, row, tint);
+        } else {
+            unbatched_wall(builder, &map, elevation, base, storeys, stone);
+        }
         match skin {
             OfficeSkin::Curtain if fins && length > 6.0 => {
                 // A fin on every other mullion, full height: the vertical
@@ -298,7 +406,7 @@ fn dress(
                         _ => None,
                     })
                     .unwrap_or(1.5);
-                let pitch = module * 2.0;
+                let pitch = module * if fin_depth.is_some() { 1. } else { 2. };
                 let count = (length * map.u_per_m / pitch).floor() as u32;
                 for k in 1..count {
                     let p = map.point(map.u0 + k as f32 * pitch);
@@ -310,7 +418,7 @@ fn dress(
                         p - along * 0.06,
                         p + along * 0.06,
                         out,
-                        0.38,
+                        fin_depth.unwrap_or(0.38),
                         base,
                         top + 0.6,
                         None,
@@ -390,9 +498,13 @@ fn dress(
         // drawn as the spandrel band of a storey above the last.
         if skin == OfficeSkin::Curtain {
             let screen = 1.2;
+            let Some(row) = row else {
+                builder.wall(PAINT, a, b, top, top + screen, Some(stone));
+                continue;
+            };
             let v0 = storeys as f32;
             let v1 = v0 + SPANDREL_M.min(screen) / storey_m;
-            builder.facade_row = Some(*row);
+            builder.facade_row = Some(row);
             face(
                 builder,
                 FACADE,
@@ -410,6 +522,41 @@ fn dress(
         }
     }
     top
+}
+
+/// Beyond the 256 addressable facade rows, keep the actual bay layout by
+/// emitting the glazing and spandrels directly. Projecting trim is shared
+/// with the ordinary table-driven path in `dress`.
+fn unbatched_wall(
+    builder: &mut MeshBuilder,
+    map: &WallMap,
+    elevation: &Elevation,
+    base: f32,
+    storeys: u32,
+    stone: [f32; 3],
+) {
+    let top = base + storeys as f32 * map.storey_m;
+    for unit in 0..map.units {
+        let u = map.u0 + unit as f32 * elevation.width;
+        for span in &elevation.spans {
+            let a = map.point(u + span.x0);
+            let b = map.point(u + span.x1);
+            let (low, high) = match span.part {
+                Part::Window { sill, head, .. } => (sill, head),
+                Part::Curtain { .. } => (SPANDREL_M, map.storey_m),
+                _ => {
+                    builder.wall(PAINT, a, b, base, top, Some(stone));
+                    continue;
+                }
+            };
+            for floor in 0..storeys {
+                let y = base + floor as f32 * map.storey_m;
+                builder.wall(PAINT, a, b, y, y + low, Some(stone));
+                builder.wall("cnres.glass", a, b, y + low, y + high, Some(elevation.tint));
+                builder.wall(PAINT, a, b, y + high, y + map.storey_m, Some(stone));
+            }
+        }
+    }
 }
 
 /// The louvred screen round a tower's roof plant.

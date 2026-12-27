@@ -32,6 +32,17 @@ pub const MANIFEST: &str = "sign/manifest";
 pub const BOARD: &str = "sign/board";
 pub const VERT: &str = "sign/vert";
 pub const CROWN: &str = "sign/crown";
+pub const LETTERS: &str = "sign/letters";
+pub const ALPHABET: &str = include_str!("letters.txt");
+
+pub fn letter_uv(ch:char) -> Option<(f32,f32,f32,f32)> {
+    if ch.is_whitespace() {return None;}
+    let glyphs=ALPHABET.trim_end();
+    let i=glyphs.chars().position(|c| c==ch)?;
+    let rows=glyphs.chars().count().div_ceil(32) as f32;
+    let (x,y)=((i%32) as f32,(i/32) as f32);
+    Some((x/32.,y/rows,(x+1.)/32.,(y+1.)/rows))
+}
 pub const POLE: &str = "sign/pole";
 
 /// Board sheet: cells of 320 x 80 px (one 4.1 m x 1.04 m shop sign), four across.

@@ -184,6 +184,8 @@ pub struct SceneStats {
     /// Engineering problems found while deriving.  Reported, never hidden.
     pub warnings: Vec<String>,
     pub tree_roles: Vec<(String, usize)>,
+    /// Placement audit before the viewport clips the district.
+    pub survey: crate::trees::SurveyPlacementStats,
 }
 
 fn encode_f32(values: &[f32]) -> String {
@@ -346,6 +348,9 @@ pub fn native_geometry(city: &ModernCity, budget: SceneBudget) -> (SceneGeometry
 
 #[derive(Default)]
 pub struct NativeScene {
+    pub seed: u32,
+    /// Reusable starting state for interactive consumers. Geometry holds frame zero.
+    pub traffic: Option<std::sync::Arc<traffic::TrafficSim>>,
     pub geometry: SceneGeometry,
     pub elevations: Vec<crate::facades::cn_grammar::Elevation>,
 }
@@ -355,9 +360,20 @@ pub struct NativeScene {
 pub fn native_scene(
     city: &ModernCity,
     network: Network,
-    mut budget: SceneBudget,
+    budget: SceneBudget,
 ) -> (NativeScene, SceneStats) {
-    let mut raw = NativeScene::default();
+    native_scene_with_traffic(city, network, budget, None)
+}
+
+/// Geometry may be clipped. The fleet must keep the indices, routes and
+/// starting transforms of the original city when a new district streams in.
+pub fn native_scene_with_traffic(
+    city: &ModernCity,
+    network: Network,
+    mut budget: SceneBudget,
+    fleet: Option<std::sync::Arc<traffic::TrafficSim>>,
+) -> (NativeScene, SceneStats) {
+    let mut raw = NativeScene { traffic: fleet, ..Default::default() };
     budget.standard_textures = false;
     let scene = build_scene(network, city, None, budget, Some(&mut raw));
     (raw, scene.stats)
@@ -393,6 +409,9 @@ fn build_scene(
         &mut builder,
         (budget.vehicles > 0 || raw.is_none()).then_some(city.seed as u64),
     );
+    if raw.is_some() && budget.vehicles>0 {
+        crate::car::attachments::prototypes(&mut builder,city.seed as u64);
+    }
     // Everything from here to the buildings is drawn from the streets, and is
     // what a tile crops to its square.
     let street_mark = builder.mark();
@@ -412,10 +431,7 @@ fn build_scene(
     } = furniture::place_distribution(&network, &mut builder, city.seed, raw.is_some());
     let shrubs = trees::plant_median_shrubs(&network, &mut builder, city.seed);
     let rail = crate::rail::build(city, &network, &mut builder);
-    // No parked cars until a car is modelled well enough to stand beside the
-    // rest of the street (`furniture::park_cars` places them when it is).
-    let parked = 0;
-    let tree_output = trees::plant_in_climate(
+    let tree_output = trees::plant_with_survey(
         &network,
         &city.parcels,
         &city.buildings,
@@ -429,6 +445,7 @@ fn build_scene(
         city.seed,
         city.style,
         &city.climate,
+        &city.tree_survey,
     );
     if let Some((min, max)) = crop {
         builder.crop_since(&street_mark, min, max);
@@ -518,6 +535,10 @@ fn build_scene(
     }
 
     let mut geometry = builder.build();
+    // Count one full-detail body per parking space before adding routed traffic.
+    let parked = geometry.instances.iter()
+        .filter(|g| g.key == "car/body" || g.key.starts_with("car/body~"))
+        .map(|g| g.instances.len()).sum();
     if raw.is_some() {
         // Vary crown exposure across branch groups. Apply the same
         // continuous displacement to limbs, foliage and their distant proxy.
@@ -549,8 +570,11 @@ fn build_scene(
         .map(|group| group.indices.len() / 3)
         .sum();
     let draw_calls = geometry.meshes.len();
-    let traffic = traffic::simulate(&network, signals.clone(), city.seed, budget.vehicles);
-    let traffic_state = match &traffic {
+    let traffic = raw.as_ref().and_then(|r| r.traffic.clone()).or_else(|| {
+        (budget.vehicles > 0).then(|| traffic::simulate(&network, signals.clone(), city.seed, budget.vehicles))
+            .flatten().map(std::sync::Arc::new)
+    });
+    let mut traffic_state = match &traffic {
         Some(sim) => traffic::initial_state(sim),
         None => TrafficState {
             aspects: signals
@@ -560,17 +584,26 @@ fn build_scene(
             ..Default::default()
         },
     };
+    if raw.is_some() {
+        // The district has a subset of the signal heads in a different order.
+        traffic_state.aspects = signals.iter()
+            .map(|rig| traffic::aspect_at(traffic_state.time, rig.axis)).collect();
+    }
     let vehicles = traffic.as_ref().map(|sim| sim.agent_count()).unwrap_or(0);
     // The vehicles on the carriageway, where the first instant of the
     // simulation left them (queued at the lights, spaced down the lanes), as
     // cars like the parked ones: the same designs, the same two levels of
     // detail. A tile draws the ones standing on it.
 
-    for pose in &traffic_state.agents {
+    for (id, pose) in traffic_state.agents.iter().enumerate() {
         let here = crop.is_none_or(|(min, max)| {
             pose.x >= min[0] && pose.x < max[0] && pose.z >= min[1] && pose.z < max[1]
         });
-        if here {
+        if here && raw.is_some() && let Some(fleet) = &traffic {
+            crate::car::add_vehicle_to(
+                &mut geometry.instances, pose, fleet.identity(id), fleet.profile().taxi_paint,
+            );
+        } else if here {
             crate::car::add_car_to(
                 &mut geometry.instances,
                 pose.x,
@@ -616,10 +649,15 @@ fn build_scene(
                         at + crate::math::Vec3::new(-d.y * c, s, d.x * c) * 0.127
                     })
                     .collect();
-                lights.fan(mat, &ring, None, normal);
+                // Keep the static material for offline renders. Interactive
+                // renderers also need the lens identity and signal group.
+                let lens = [lamp.aspect as f32 * 0.5, (rig.axis == "ns") as u8 as f32, 0.];
+                lights.fan(mat, &ring, Some(lens), normal);
             }
         }
         geometry.meshes.extend(lights.build().meshes);
+        out.seed = city.seed;
+        out.traffic = traffic;
         out.geometry = geometry;
         out.elevations = std::mem::take(&mut facade_table.rows);
         (Vec::new(), Vec::new())
@@ -730,6 +768,7 @@ fn build_scene(
             triangles,
             warnings,
             tree_roles: tree_output.by_role,
+            survey: tree_output.survey,
         },
     }
 }
@@ -911,7 +950,7 @@ fn fit_trees(geometry: &mut SceneGeometry, city: &ModernCity) {
         };
         for tree in &mut group.instances {
             let r = radius * tree.scale_x.max(tree.scale_z);
-            if r <= 0. {
+            if r <= 0. || city.tree_survey.covers([tree.x, tree.z]) {
                 continue;
             }
             let p = Vec2::new(tree.x, tree.z);

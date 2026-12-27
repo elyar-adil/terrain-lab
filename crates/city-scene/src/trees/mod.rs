@@ -51,8 +51,10 @@ pub mod far;
 /// Publicly nameable but entirely `pub(crate)` inside: a documentation anchor,
 /// so [`crate::species`] can point at the canopy records by path.
 pub mod forms;
+pub(crate) mod garden;
 mod grow;
 mod plant;
+mod survey;
 mod plants;
 pub(crate) mod zones;
 
@@ -67,8 +69,11 @@ pub use cards::{
     mean_albedo_rgb, opaque_albedo, plant_card_textures, target_coverage, tuft_texture,
 };
 pub use far::{FAR_SPECIES, FarTree, FarTreePayload, far_tree_payload, far_tree_set};
-pub use plant::{TreeOutput, TreeRole, plant, plant_in_climate, plant_styled, species_for_parcel};
+pub use plant::{
+    TreeOutput, TreeRole, plant, plant_in_climate, plant_styled, plant_with_survey, species_for_parcel,
+};
 pub use shrub::{build_shrub_prototype, build_tuft_prototype, plant_median_shrubs};
+pub use survey::SurveyPlacementStats;
 
 use crate::math::Rng;
 use crate::mesh::MeshBuilder;

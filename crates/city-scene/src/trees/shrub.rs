@@ -7,14 +7,12 @@
 
 use super::TAU;
 use crate::math::{Rng, Vec3};
-use crate::mesh::{Instance, MeshBuilder};
+use crate::mesh::MeshBuilder;
 use crate::network::Network;
 
 /// A clipped shrub, instanced along medians and park edges.
 ///
-/// Two crossed cards of a real leaf-mass silhouette rather than a low-poly ball:
-/// a ball of 7-sided quads is the other thing that made the last port's parks
-/// read as props, and this geometry is seen from two metres away.
+/// The closed profile runs from the crown to the edge of the planting bed.
 pub fn build_shrub_prototype(builder: &mut MeshBuilder) {
     super::declare(builder);
     builder.style(
@@ -26,53 +24,84 @@ pub fn build_shrub_prototype(builder: &mut MeshBuilder) {
             dynamic: false,
         },
     );
-    // A dense clipped dome: a vertical profile that is widest just below the
-    // middle and a flat top, which is exactly what a pruning shear leaves.
-    // Smooth-shaded and textured: sixteen sides and eight rings, with the normal
-    // taken radially so light rolls across the dome instead of stepping facet by
-    // facet, and UVs in metres so the foliage texture keeps a real leaf scale.
-    let (rings, sides) = (8_u32, 16_u32);
-    let mut points: Vec<(Vec3, Vec3, (f32, f32))> = Vec::new();
-    for ring in 0..=rings {
-        let phi = ring as f32 / rings as f32 * std::f32::consts::FRAC_PI_2;
-        let y = phi.cos().powf(0.55);
-        let radius = phi.sin().powf(0.75) * (0.96 - 0.10 * ring as f32 / rings as f32);
-        for side in 0..=sides {
-            let theta = side as f32 / sides as f32 * TAU;
-            // Lobed rather than circular: a clipped hedge is never a lathe form.
-            let lobe = 1.0 + 0.07 * (theta * 3.0).sin();
-            let position = Vec3::new(
-                radius * lobe * theta.cos() * 0.62,
-                y * 0.62 + 0.10,
-                radius * lobe * theta.sin() * 0.62,
-            );
-            let normal = Vec3::new(position.x, (position.y - 0.10) * 0.8 + 0.15, position.z)
-                .normalized_or_up();
-            points.push((position, normal, (theta / TAU * 2.4, (1.0 - y) * 0.9)));
-        }
-    }
-    let stride = sides as usize + 1;
-    for ring in 0..rings as usize {
-        for side in 0..sides as usize {
-            let a = ring * stride + side;
-            let b = ring * stride + side + 1;
-            let c = (ring + 1) * stride + side + 1;
-            let d = (ring + 1) * stride + side;
-            builder.quad_uv_shaded(
-                "hedge",
-                [
-                    (points[a].0, points[a].1),
-                    (points[b].0, points[b].1),
-                    (points[c].0, points[c].1),
-                    (points[d].0, points[d].1),
-                ],
-                [points[a].2, points[b].2, points[c].2, points[d].2],
-                None,
-            );
+    // A nursery shrub has a dominant leader and several shorter sprays.
+    // The secondary lobes start within the first, leaving visible pockets
+    // of shadow between the upper shoots. Unit radius is about 0.54 m.
+    let mut rng = Rng::new(0x746d_312b);
+    for cluster in 0..6 {
+        let primary = cluster == 0;
+        let a = TAU * cluster as f32 / 5. + rng.range(-0.26, 0.26);
+        let reach = if primary { 0. } else { rng.range(0.242, 0.345) };
+        let centre = Vec3::new(a.cos() * reach, 0.10, a.sin() * reach);
+        let radius = if primary {
+            0.445
+        } else {
+            rng.range(0.176, 0.249)
+        };
+        let h = if primary {
+            0.62
+        } else {
+            rng.range(0.293, 0.563)
+        };
+        let (sides, rings) = if primary { (11, 5) } else { (6, 3) };
+        let phase = rng.unit() * TAU;
+        let origin = if primary { 0. } else { 0.062 };
+        let mut last = Vec::new();
+        for i in 0..=rings {
+            let ratio = i as f32 / rings as f32;
+            let angle = (1. - ratio) * std::f32::consts::FRAC_PI_2;
+            let height = angle.cos().max(0.).powf(0.86);
+            let mut ring = Vec::new();
+            for j in 0..sides {
+                let theta = j as f32 / sides as f32 * TAU + phase;
+                let shoot =
+                    (theta * 3. + phase + ratio * 8.3).sin() * (theta * 2. - ratio * 5.8).cos();
+                let r = radius
+                    * angle.sin().max(0.).powf(0.78)
+                    * (0.84 + 0.11 * shoot + 0.22 * (ratio * 3.83).sin());
+                let y = origin + (h - origin) * height * (1. + 0.091 * shoot * (1. - height));
+                let shift = Vec3::new(r * theta.cos(), y, r * theta.sin());
+                let lean = Vec3::new(a.cos() * 0.055 * height, 0., a.sin() * 0.055 * height);
+                let position = centre + shift + lean;
+                let normal =
+                    Vec3::new(shift.x, radius * height.powf(2.2), shift.z).normalized_or_up();
+                ring.push((position, normal));
+            }
+            if i > 0 {
+                for j in 0..sides {
+                    let k = (j + 1) % sides;
+                    let q = [last[j], ring[j], ring[k], last[k]];
+                    let uv = q.map(|(p, _)| (p.x + 0.48 * p.y, p.z - 0.79 * p.y));
+                    builder.quad_uv_shaded("hedge", q, uv, None);
+                }
+            }
+            last = ring;
         }
     }
     // One transform list places every shrub in the city.
     builder.bind("hedge", "hedge");
+}
+
+#[test]
+fn shrub_reaches_the_bed_with_finite_geometry_and_uvs() {
+    let mut builder = MeshBuilder::new();
+    build_shrub_prototype(&mut builder);
+    let scene = builder.build();
+    let shrub = scene.meshes.iter().find(|m| m.material == "hedge").unwrap();
+    assert!(
+        shrub
+            .positions
+            .iter()
+            .chain(&shrub.normals)
+            .chain(shrub.uvs.as_ref().unwrap())
+            .all(|x| x.is_finite())
+    );
+    let bottom = shrub
+        .positions
+        .chunks_exact(3)
+        .map(|p| p[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!((bottom - 0.10).abs() < 1e-5);
 }
 
 /// A crossed-quad grass tuft, sampling the baked tuft card so the blades are
@@ -126,44 +155,37 @@ pub fn build_tuft_prototype(builder: &mut MeshBuilder) {
     builder.bind("tuft", "tuft");
 }
 
-/// Topiary balls (球形灌木) along a median wide enough for them, as in the
-/// reference photographs: one every seven metres on the median's line, standing
-/// up out of its clipped hedge (`street::surfaces::median_planting`), clear of
-/// the noses. A narrower median has the hedge alone.
+/// Plant in the same station space as the lanes, kerbs and light columns.
+/// The shrub list is shared by shrubs at the kerb and in the reservation.
 pub fn plant_median_shrubs(network: &Network, builder: &mut MeshBuilder, seed: u32) -> usize {
-    let mut rng = Rng::new(seed ^ 0x5b12);
-    let mut count = 0;
-    for road in &network.roads {
-        if road.layer != 0 || road.section.median_metres < 2.0 {
-            continue;
-        }
-        let path = road.carriageway.clone();
-        let length = path.length();
-        let mut station = 9.0 + rng.unit() * 3.0;
-        while station < length - 9.0 {
-            if crate::furniture::near_median_lamp(station, 1.2) {
-                station += 7.0;
-                continue;
-            }
-            let point = path.offset_at(station, 0.0, 0.0);
-            // Downwards only, for the same reason the tree tint is: an instance
-            // tint above 1.0 clips in the payload's `u8` and the shrub ends up
-            // brighter than any clipped hedge can be.
-            let green = 0.86 + rng.unit() * 0.14;
-            builder.add_instance(
-                "hedge",
-                Instance::new(
-                    point.x,
-                    crate::street::level::MEDIAN + 0.25,
-                    point.z,
-                    rng.unit() * TAU,
-                    1.15 + rng.unit() * 0.15,
-                    [green * 0.94, green, green * 0.88],
-                ),
-            );
-            count += 1;
-            station += 7.0;
+    use super::garden;
+    let before = builder.total_instances();
+    for junction in &network.junctions {
+        if garden::formal_island(junction) {
+            garden::island(builder, junction, seed);
         }
     }
-    count
+    for road in &network.roads {
+        if road.layer != 0 || road.is_motorway() {
+            continue;
+        }
+        let planting = garden::street_bed(road);
+        if road.section.median_metres < 1.0 && !planting {
+            continue;
+        }
+        let salt = seed ^ 0x5b12 ^ road.id.wrapping_mul(0xb9aa_37cf);
+        let mut rng = Rng::new(salt);
+        let surface = crate::street::Carriageway::for_road(road, &network.spec);
+        let width = road.section.median_metres;
+        if garden::wide_strip(road) {
+            let landmark = garden::gateway(network, road).map(|s| (s, seed));
+            garden::boulevard(builder, &surface, width, &mut rng, landmark);
+        } else if width >= 1. {
+            garden::median(builder, &surface, width, &mut rng);
+        }
+        if planting {
+            garden::verges(builder, road, &mut Rng::new(salt ^ 0x8a38));
+        }
+    }
+    builder.total_instances() - before
 }

@@ -26,10 +26,9 @@
 //! | arid northwest | Urumqi 7, Lanzhou 10, Yinchuan 9 | Xinjiang poplar, Euphrates poplar, Russian olive, elm, tamarisk |
 //! | plateau and alpine | Xining 6, Lhasa 8, Lanzhou hills | Qinghai spruce, Qilian juniper, Tibetan poplar, willow |
 //!
-//! Tree *species not yet modelled* are mapped to the nearest form in the palette
-//! and listed in `docs/vegetation-climate.md`: palms (棕榈, 大王椰子, 蒲葵) and
-//! casuarina (木麻黄) of the warm coast, bamboo (竹), and the litchi and mango of
-//! southern gardens, have no canopy form here yet.
+//! Palms and bamboo have dedicated forms in `trees::plants`. The coastal
+//! palette includes tropical species, so proximity to water alone should
+//! never put it ahead of the warm-temperate or humid-subtropical palette.
 //!
 //! # What else a zone changes
 //!
@@ -633,7 +632,9 @@ pub(crate) const ZONES: &[Zone] = &[
     Zone {
         key: "coast-warm",
         name_zh: "南方滨海",
-        temperature_c: Band::new(15.5, 17.5, 40.0, 41.0),
+        // The coastal priority multiplier previously brought coconut and
+        // royal palms into 17 °C districts. Ramp towards Xiamen's 21 °C.
+        temperature_c: Band::new(18.0, 21.0, 40.0, 41.0),
         moisture: Band::new(0.26, 0.36, 2.0, 3.0),
         elevation_m: Band::new(-9000.0, -8999.0, 600.0, 1200.0),
         coast_km: Band::new(-1.0, -0.5, 18.0, 40.0),
@@ -776,6 +777,19 @@ mod tests {
             "arid-northwest"
         );
         assert_eq!(zone_for(&site(4.0, 0.4, 3300.0, 400.0)).key, "plateau");
+    }
+
+    #[test]
+    fn maritime_temperate_sites_do_not_get_tropical_palms() {
+        for t in [16., 17.04, 18., 19.] {
+            let climate = site(t, 0.73, 123., 14.);
+            assert_ne!(zone_for(&climate).key, "coast-warm", "annual mean {t} C");
+            assert!(
+                street_mix(&climate)
+                    .iter()
+                    .all(|(key, _)| !matches!(key.as_str(), "ye-zi" | "da-wang-ye" | "pu-kui"))
+            );
+        }
     }
 
     #[test]

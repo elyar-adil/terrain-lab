@@ -395,6 +395,7 @@ mod tests {
             podium_height_metres: 0.0,
             window_bays: 8,
             balcony_bays: 0,
+            recipe: None,
             entrance_count: 1,
         }
     }

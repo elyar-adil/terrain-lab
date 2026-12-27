@@ -15,7 +15,7 @@ use crate::math::{Vec2, Vec3, inset_ring, ring_centroid};
 use crate::mesh::{MeshBuilder, box_at};
 
 /// The lift machine room over the core, in the body colour, and its frame.
-fn core_of(frame: &Frame) -> Frame {
+pub(super) fn core_of(frame: &Frame) -> Frame {
     let core_w = (frame.len * 0.32).clamp(6.0, 12.0);
     let core_d = (frame.depth * 0.40).clamp(4.5, 8.0);
     let cx = frame.len * 0.5;
@@ -310,6 +310,7 @@ pub(super) fn new_chinese(
 /// tank on a steel frame.
 pub(super) fn solar_heaters(
     frame: &Frame,
+    layout: &mut super::roofscape::RoofLayout,
     top: f32,
     id: u32,
     sun: Vec2,
@@ -332,6 +333,9 @@ pub(super) fn solar_heaters(
                 continue;
             }
             let x = 1.3 + k as f32 * 2.6;
+            if !layout.reserve(Vec2::new(x, y - 0.22), 1.84, 1.8) {
+                continue;
+            }
             let at = frame.at(x, y);
             // The tank, white, 1.8 m long, 0.45 m across.
             box_at(
@@ -365,6 +369,10 @@ pub(super) fn solar_heaters(
             // Legs.
             for p in [q0, q1] {
                 box_at(builder, "trim.dark", p, top + 0.12, 0.05, 0.25, 0.05, angle);
+            }
+            for side in [-0.72, 0.72] {
+                let p = at - toward * 0.4 + along * side;
+                box_at(builder, "trim.dark", p, top + 0.47, 0.05, 0.94, 0.05, angle);
             }
         }
     }

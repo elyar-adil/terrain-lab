@@ -15,7 +15,7 @@ use urban::{CityFrameInfo, CityStyle, Parcel, ParcelUse, Point, TreeSpecies, mod
 use super::zones::{self, Share};
 use super::{TAU, TREE_BUDGET, TUFT_BUDGET, TreePrototype, two_variant_count};
 use crate::buildings::level;
-use crate::math::{Rng, Vec2};
+use crate::math::{Path, Rng, Vec2, distance_to_polyline, point_in_ring};
 use crate::mesh::{Instance, MeshBuilder, box_at};
 use crate::network::Network;
 use crate::species::by_key;
@@ -41,11 +41,14 @@ pub enum TreeRole {
     Orchard,
     /// A tree of a shelterbelt along a field or a country road.
     Shelterbelt,
+    /// An individually specified tree. Its provenance lives in the inventory.
+    Survey,
 }
 
 #[derive(Debug, Default, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TreeOutput {
+    pub survey: super::SurveyPlacementStats,
     pub instances: usize,
     pub by_role: Vec<(String, usize)>,
     /// The audit table: `(role, species key, instance count)`, one row per
@@ -187,6 +190,9 @@ const CN_ISLAND: &[(&str, u32)] = &[
 enum Planting {
     Ordered(&'static [&'static str]),
     Weighted(&'static [(&'static str, u32)]),
+    Nursery(&'static str),
+    /// A spreading shade tree maintained by crown reduction in a continuous bed.
+    Pruned(&'static str),
 }
 
 /// Every list a city's trees are planted from, for one vocabulary.
@@ -283,6 +289,7 @@ pub fn plant(
         seed,
         Lists::LEGACY,
         Env::FULL,
+        &urban::TreeSurvey::default(),
     )
 }
 
@@ -340,6 +347,42 @@ pub fn plant_in_climate(
     style: CityStyle,
     climate: &urban::SiteClimate,
 ) -> TreeOutput {
+    plant_with_survey(
+        network,
+        parcels,
+        buildings,
+        fields,
+        belts,
+        river,
+        river_width,
+        frame,
+        prototypes,
+        builder,
+        seed,
+        style,
+        climate,
+        &urban::TreeSurvey::default(),
+    )
+}
+
+/// The surveyed areas replace procedural trees, including their pits.
+/// The inventory has already been clipped to the city's local metre frame.
+pub fn plant_with_survey(
+    network: &Network,
+    parcels: &[Parcel],
+    buildings: &[urban::ModernBuilding],
+    fields: &[urban::Field],
+    belts: &[urban::TreeInstance],
+    river: Option<&[Point]>,
+    river_width: f32,
+    frame: CityFrameInfo,
+    prototypes: &[TreePrototype],
+    builder: &mut MeshBuilder,
+    seed: u32,
+    style: CityStyle,
+    climate: &urban::SiteClimate,
+    survey: &urban::TreeSurvey,
+) -> TreeOutput {
     // Only the ChineseModern vocabulary follows the climate zones; every other
     // style keeps its own lists and plants at the table's size.
     let (lists, env) = match style {
@@ -371,12 +414,14 @@ pub fn plant_in_climate(
         seed,
         lists,
         env,
+        survey,
     )
 }
 
 /// Pick one species from a planting list.
 fn pick(list: Planting, rng: &mut Rng) -> &'static str {
     match list {
+        Planting::Nursery(key) | Planting::Pruned(key) => key,
         Planting::Ordered(keys) => {
             // A planting list is a designed order, not a uniform bag: the front of
             // the list is what the city actually plants, and `u^1.35` is a gentle
@@ -417,10 +462,179 @@ impl Env {
         dry: 0.0,
         alpine: false,
     };
+
+    /// A watered verge can carry taller and more closely spaced stock,
+    /// except in the alpine zone, where growing season is the limiting factor.
+    fn avenue(self, list: Planting, rng: &mut Rng) -> (Self, Planting) {
+        if self.alpine {
+            return (self, list);
+        }
+        let mut stock = pick(list, rng);
+        for _ in 0..5 {
+            if by_key(stock).is_some_and(|s| s.crown_m.1 >= 6. && s.density >= 0.6) {
+                break;
+            }
+            stock = pick(list, rng);
+        }
+        (
+            Self {
+                keep: self.keep.max(0.94),
+                size: self.size.max(0.84),
+                ..self
+            },
+            Planting::Nursery(stock),
+        )
+    }
+}
+
+/// Plant along the outer footway, including the entry fillets. Leave the
+/// mouths of the arms and a clear walking route behind every tree pit.
+fn curve_pits(junction: &crate::network::Junction) -> Vec<(Vec2, Vec2)> {
+    let mut sites = Vec::new();
+    let lamps = crate::furniture::roundabout_lamps(junction);
+    for corner in &junction.corners {
+        let kerb = Path::flat(corner.kerb.clone());
+        let length = kerb.length();
+        if length < 12. {
+            continue;
+        }
+        let count = ((length - 12.) / 7.).round() as usize + 1;
+        for i in 0..count {
+            let s = if count > 1 {
+                6. + (length - 12.) * i as f32 / (count - 1) as f32
+            } else {
+                length * 0.5
+            };
+            let tangent = kerb.tangent_at(s);
+            // The long, unbroken side of a T roundabout is a public
+            // frontage. Keep a generous view to the garden and leave space
+            // for pedestrians at the head of the avenue.
+            if junction.ports.len() == 3
+                && length > junction.circle * 1.7
+                && (s - length * 0.5).abs() < junction.circle * 0.84
+            {
+                continue;
+            }
+            let Some(p) = [-1.05, 1.05]
+                .into_iter()
+                .map(|d| kerb.plan_at(s) + tangent.left_normal() * d)
+                .find(|&p| {
+                    !point_in_ring(p, &junction.ring)
+                        && point_in_ring(p, &junction.walk_ring)
+                        && distance_to_polyline(p, &junction.ring) >= 0.87
+                        && distance_to_polyline(p, &corner.walk) >= 1.85
+                })
+            else {
+                continue;
+            };
+            if !sites.iter().any(|&(at, _)| p.distance(at) < 5.65)
+                && !lamps.iter().any(|&(at, _)| p.distance(at) < 2.05)
+            {
+                sites.push((p, tangent));
+            }
+        }
+    }
+    sites
+}
+
+#[test]
+fn outer_curve_tree_pits_leave_room_for_traffic_and_pedestrians() {
+    use crate::network::{Corner, Junction};
+    let arc = |radius: f32| {
+        (0..=96)
+            .map(|i| {
+                let a = TAU * i as f32 / 96.;
+                Vec2::new(a.cos(), a.sin()) * radius
+            })
+            .collect::<Vec<_>>()
+    };
+    for width in [1.55, 4.35] {
+        let junction = Junction {
+            node: 1,
+            kind: urban::JunctionKind::Roundabout,
+            roundabout: true,
+            centre: Vec2::ZERO,
+            y: 0.,
+            radius: 39.,
+            circle: 35.,
+            island: 25.,
+            ports: vec![],
+            ring: arc(35.),
+            walk_ring: arc(35. + width),
+            corners: vec![Corner {
+                kerb: arc(35.),
+                walk: arc(35. + width),
+                rounds_block: true,
+            }],
+            warnings: vec![],
+        };
+        let sites = curve_pits(&junction);
+        let lamps = crate::furniture::roundabout_lamps(&junction);
+        if width < 2. {
+            assert!(sites.is_empty());
+            assert!(lamps.is_empty());
+        } else {
+            assert!(sites.len() > 19);
+            assert!(lamps.len() >= 9);
+            for &(at, dir) in &lamps {
+                assert!(at.length() > 35. && (at + dir * 2.4).length() < 35.);
+            }
+            for (point, tangent) in sites {
+                assert!(lamps.iter().all(|&(at, _)| point.distance(at) >= 2.05));
+                for x in [-0.625, 0.625] {
+                    for z in [-0.625, 0.625] {
+                        let r = (point + tangent * x + tangent.left_normal() * z).length();
+                        assert!(r > 35. && r < 35. + width - 1.2);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn role_name(role: TreeRole) -> String {
     format!("{role:?}").to_lowercase()
+}
+
+fn record(
+    counts: &mut Vec<(TreeRole, &'static str, usize)>,
+    role: TreeRole,
+    key: &'static str,
+) {
+    match counts.iter_mut().find(|(r, species, _)| *r == role && *species == key) {
+        Some(entry) => entry.2 += 1,
+        None => counts.push((role, key, 1)),
+    }
+}
+
+/// Give every observed tree its own random stream. Clipping distant streets
+/// or reordering the observations must never rotate or recolour this tree.
+fn observation<'a>(
+    tree: &urban::SurveyTree,
+    prototypes: &'a [TreePrototype],
+    seed: u32,
+) -> Option<(&'a TreePrototype, Instance)> {
+    let mut rng = Rng::new(seed ^ super::hash_seed(&tree.id, 0));
+    let species = by_key(&tree.species)?;
+    let variant = rng.int(two_variant_count(species) as u32) as u16;
+    let prototype = prototypes.iter().find(|p| {
+        p.species.key == species.key && p.variant == variant
+    })?;
+    let [x, z] = tree.position;
+    let value = rng.range(0.78, 0.99);
+    let hue = rng.range(-0.08, 0.08);
+    // The catalogue and grower use crown radius. Survey rows record diameter.
+    // Independent horizontal and vertical scales preserve a pruned crown.
+    let horizontal = tree.crown_diameter_m * 0.5 * prototype.height / prototype.crown;
+    if !horizontal.is_finite() || horizontal <= 0. {
+        return None;
+    }
+    let mut instance = Instance::new(
+        x, level::GROUND - 0.05, z, rng.unit() * TAU, horizontal,
+        [(value + hue).min(1.), value, (value - hue).min(1.)],
+    );
+    instance.scale_y = tree.height_m;
+    Some((prototype, instance))
 }
 
 fn plant_with(
@@ -437,16 +651,42 @@ fn plant_with(
     seed: u32,
     lists: Lists,
     env: Env,
+    survey: &urban::TreeSurvey,
 ) -> TreeOutput {
     super::declare(builder);
-    let planted_from = builder.mark();
     let mut rng = Rng::new(seed ^ 0x74ee);
     let mut output = TreeOutput::default();
     let mut counts: Vec<(TreeRole, &'static str, usize)> = Vec::new();
-    // A free function rather than a closure: the planting loops need the same
-    // stream for their own jitter, and a closure capturing it would force those
-    // draws through `place` instead.
-    fn place(
+    // Reserve the tree budget for the observations first. Apply the climate
+    // thinning and the deck clearance pass only to the procedural fill.
+    if !survey.trees.is_empty() {
+        let sites = super::survey::Sites::new(network, buildings, frame);
+        let stats = &mut output.survey;
+        stats.original = survey.trees.len();
+        for tree in &survey.trees {
+            if output.instances >= TREE_BUDGET {
+                stats.over_budget += 1;
+                stats.skip(tree, "overBudget");
+                continue;
+            }
+            let Some((prototype, mut instance)) = observation(tree, prototypes, seed) else {
+                stats.missing_prototype += 1;
+                stats.skip(tree, "missingPrototype");
+                continue;
+            };
+            let trunk = prototype.trunk * instance.scale_x / prototype.height;
+            let Some(root) = sites.resolve(tree, trunk, survey, stats) else {
+                continue;
+            };
+            instance.x = root.x;
+            instance.z = root.y;
+            builder.add_instance(&prototype.key, instance);
+            output.instances += 1;
+            record(&mut counts, TreeRole::Survey, prototype.species.key);
+        }
+    }
+    let planted_from = builder.mark();
+    let place = |
         role: TreeRole,
         point: Vec2,
         list: Planting,
@@ -456,7 +696,7 @@ fn plant_with(
         output: &mut TreeOutput,
         counts: &mut Vec<(TreeRole, &'static str, usize)>,
         env: Env,
-    ) {
+    | {
         if output.instances >= TREE_BUDGET {
             return;
         }
@@ -495,7 +735,8 @@ fn plant_with(
             TreeRole::Street | TreeRole::Median | TreeRole::Island => (0.90, 1.10),
             _ => (0.66, 1.26),
         };
-        let jitter = (low + rng.unit() * (high - low)) * env.size;
+        let maturity = rng.unit();
+        let jitter = (low + maturity * (high - low)) * env.size;
         // A median strip cannot support the avenue's full-size canopy.
         // Keep the same species mix and random stream, but use younger stock.
         let jitter = match role {
@@ -504,6 +745,17 @@ fn plant_with(
             TreeRole::Street => jitter.min(0.23 / prototype.trunk.max(0.001)),
             _ => jitter,
         };
+        // Broad verge trees keep much of their lateral reach after pruning.
+        // Set the lowest foliage around 2.4–3.1 m above the footway, using
+        // the same crown base fraction as the grower. Vary the cut even
+        // among mature trees which have all reached the trunk radius limit.
+        let mut height = prototype.height * jitter;
+        let mut spread = height;
+        if matches!(list, Planting::Pruned(_)) && species.crown_m.1 >= 6. {
+            let base = (species.clear_stem * 0.80).clamp(0.10, 0.86);
+            height = height.min((2.6 + maturity * 0.7) / base);
+            spread = spread.min(height * 1.3);
+        }
         // Per-tree variation, and only downwards: an instance tint above 1.0
         // clips in the payload's `u8` tint and the tree is brighter than the
         // species, which is the one direction that has to be impossible. Value
@@ -516,30 +768,30 @@ fn plant_with(
             value,
             (value * (1.0 - 0.14 * hue)).min(1.0),
         ];
+        // Consume the normal random draws before rejecting a tree so an
+        // observation on one side of the street leaves the other side alone.
+        let rotation_y = rng.unit() * TAU;
+        if survey.covers([point.x, point.y]) {
+            return;
+        }
         builder.add_instance(
             &prototype.key,
             Instance {
                 x: point.x,
                 y: level::GROUND - 0.05,
                 z: point.y,
-                rotation_y: rng.unit() * TAU,
-                scale_x: prototype.height * jitter,
-                scale_y: prototype.height * jitter,
-                scale_z: prototype.height * jitter,
+                rotation_y,
+                scale_x: spread,
+                scale_y: height,
+                scale_z: spread,
                 tint_r: tint[0],
                 tint_g: tint[1],
                 tint_b: tint[2],
             },
         );
         output.instances += 1;
-        match counts
-            .iter_mut()
-            .find(|(existing, existing_key, _)| *existing == role && *existing_key == species.key)
-        {
-            Some(entry) => entry.2 += 1,
-            None => counts.push((role, species.key, 1)),
-        }
-    }
+        record(counts, role, species.key);
+    };
 
     // --- shelterbelts: rows of poplar along fields and country roads, by the
     // water willows, in the cold spruce; where they stand is the planner's call
@@ -586,13 +838,35 @@ fn plant_with(
         // keeps 1.25 m so a wheelchair still passes the pit.
         let pit = if sidewalk >= 3.2 { 1.5 } else { 1.25 };
         let style = pit_style(road.class, sidewalk, road.id);
-        let spacing = if road.is_motorway() { 10.0 } else { 8.0 };
+        let planted = super::garden::street_bed(road);
+        let boulevard = planted && super::garden::wide_strip(road);
+        let avenue = matches!(road.class, urban::ModernRoadClass::Arterial) && sidewalk >= 2.4;
+        // Each street has a stable nursery allocation. A district reload that
+        // includes different neighbouring roads must not re-roll the trees.
+        let mut rng = Rng::new(seed ^ road.id.wrapping_mul(0x6b91_1759) ^ 0x01dd_7e93);
+        let spacing = if boulevard {
+            rng.range(6.5, 7.1)
+        } else if avenue {
+            rng.range(6.85, 7.8)
+        } else {
+            8.0
+        };
         let lateral = half + 0.3 + pit * 0.5;
         let list = if road.is_motorway() {
             lists.motorway
         } else {
             lists.street
         };
+        // Irrigated avenues in dry towns carry shade trees. Prefer larger
+        // broad crowns on the watered strip but only from the local mix.
+        let (street_env, avenue_stock) = if avenue {
+            env.avenue(list, &mut rng)
+        } else {
+            (env, list)
+        };
+        // A continuous bed allows some stagger between the rows and small
+        // differences in kerb setback. Keep layout independent of stock.
+        let mut layout = Rng::new(seed ^ road.id.wrapping_mul(0x74e2_b085));
         let obstacles = crate::furniture::footway_obstacles(road);
         // A footway too narrow for a pit carries no trees.
         let mut station = if sidewalk >= 2.4 {
@@ -600,38 +874,78 @@ fn plant_with(
         } else {
             f32::INFINITY
         };
-        while station < length - 10.0 {
+        let mut last = [-10.; 2];
+        while station < length - 8.0 {
             for direction in [-1.0_f32, 1.0] {
-                if obstacles
-                    .iter()
-                    .any(|(at, side)| *side == direction && (at - station).abs() < pit * 0.5 + 0.7)
-                {
+                // Slide a pit a little along its row to clear a lamp base or
+                // signpost, without putting it into the crossing or next pit.
+                let side_index = usize::from(direction > 0.);
+                let (station, lateral) = if boulevard {
+                    (
+                        station + direction * 1.1 + layout.range(-0.72, 0.72),
+                        lateral + layout.range(-0.17, 0.17),
+                    )
+                } else {
+                    (station, lateral)
+                };
+                let Some(station) = [0., 1.6, -1.6, 2.8, -2.8]
+                    .into_iter()
+                    .map(|shift| station + shift)
+                    .find(|s| {
+                        let margin = if boulevard { 9. } else { 8. };
+                        *s >= margin
+                            && *s < length - margin
+                            && *s - last[side_index] >= 5.65
+                            && !obstacles.iter().any(|(at, side)| {
+                                *side == direction && (at - s).abs() < pit * 0.5 + 0.7
+                            })
+                    })
+                else {
                     continue;
-                }
-                let point =
-                    path.offset_at(station, road.kerbside(station, direction * lateral), 0.0);
+                };
+                let point = path.mitred_at(station, road.kerbside(station, direction * lateral));
                 let at = Vec2::new(point.x, point.z);
                 let before = output.instances;
+                let stock = if rng.chance(0.86) {
+                    avenue_stock
+                } else if boulevard {
+                    env.avenue(list, &mut rng).1
+                } else {
+                    list
+                };
+                let stock = match stock {
+                    Planting::Nursery(key) if boulevard => Planting::Pruned(key),
+                    other => other,
+                };
                 place(
                     TreeRole::Street,
                     at,
-                    list,
+                    stock,
                     prototypes,
                     &mut rng,
                     builder,
                     &mut output,
                     &mut counts,
-                    env,
+                    street_env,
                 );
+                // A surveyed clearing masks the planned site. Reserve its
+                // spacing too, so neighbouring sites keep their positions.
+                if output.instances > before || boulevard {
+                    last[side_index] = station;
+                }
                 if output.instances > before {
-                    tree_pit(builder, at, path.tangent_at(station), pit, style);
+                    let shelter =
+                        direction > 0. && length > 120. && (station - length * 0.45).abs() < 6.;
+                    if !planted || shelter {
+                        tree_pit(builder, at, path.tangent_at(station), pit, style);
+                    }
                 }
             }
             station += spacing;
         }
         // Median belt on a divided street: one line down the middle of the
         // hedge, clear of the median's lamps.
-        if section.has_median() {
+        if section.has_median() && !super::garden::wide_strip(road) {
             let mut at = 20.0;
             while at < length - 20.0 {
                 if crate::furniture::near_median_lamp(at, 2.0) {
@@ -830,7 +1144,34 @@ fn plant_with(
         if !junction.roundabout {
             continue;
         }
-        let island = junction.radius.max(18.0) * 0.42;
+        let mut rng = Rng::new(seed ^ junction.node.wrapping_mul(0x7b96_adff) ^ 0x745e);
+        let (street_env, stock) = env.avenue(lists.street, &mut rng);
+        for (point, tangent) in curve_pits(junction) {
+            let before = output.instances;
+            place(
+                TreeRole::Street,
+                point,
+                stock,
+                prototypes,
+                &mut rng,
+                builder,
+                &mut output,
+                &mut counts,
+                street_env,
+            );
+            if output.instances > before {
+                tree_pit(builder, point, tangent, 1.25, PitStyle::Grass);
+            }
+        }
+        // The central parterre is designed for uninterrupted views over
+        // the low outer flowers. Its taller planting stays in the core.
+        if super::garden::formal_island(junction) {
+            continue;
+        }
+        let island = (junction.island - 1.8).max(0.0);
+        if island < 1.5 {
+            continue;
+        }
         for index in 0..5 {
             let angle = index as f32 / 5.0 * TAU + rng.unit() * 0.9;
             let radius = island * (0.25 + rng.unit() * 0.5);
@@ -849,7 +1190,7 @@ fn plant_with(
     }
 
     // --- low shrubs and grass tufts -----------------------------------------
-    let mut tufts = 0;
+    let mut tufts = output.tufts;
     'tufts: for parcel in parcels {
         if !matches!(parcel.use_type, ParcelUse::Park) {
             continue;
@@ -891,7 +1232,7 @@ fn plant_with(
                     "hedge",
                     Instance {
                         x: at.x,
-                        y: level::GROUND - 0.02,
+                        y: level::GROUND - 0.16,
                         z: at.y,
                         rotation_y: rng.unit() * TAU,
                         scale_x: 0.8 + rng.unit() * 1.1,

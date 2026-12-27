@@ -41,7 +41,7 @@ fn declare(builder: &mut MeshBuilder) {
 /// A vertical quad on the plan segment `a`–`b`, facing `outward`, whose texture
 /// rectangle `(u0, v0, u1, v1)` reads left to right as seen from outside.
 #[allow(clippy::too_many_arguments)]
-fn oriented_quad(
+pub(super) fn oriented_quad(
     builder: &mut MeshBuilder,
     material: &str,
     a: Vec2,

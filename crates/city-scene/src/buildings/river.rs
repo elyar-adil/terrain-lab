@@ -725,7 +725,7 @@ pub fn build_water(
                                 cell01(0xD46, i as i32 * 31 + c as i32 * 7 + k as i32, side_id, 3);
                             let a =
                                 cell01(0xD47, i as i32 * 31 + c as i32 * 7 + k as i32, side_id, 4)
-                                    * 6.283;
+                                    * std::f32::consts::TAU;
                             let height = 1.1 + 1.1 * h;
                             let lean = Vec2::new(a.cos(), a.sin()) * (0.25 + 0.35 * h);
                             let root = Vec2::new(x + a.cos() * 0.12, z + a.sin() * 0.12);

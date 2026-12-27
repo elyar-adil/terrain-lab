@@ -1,29 +1,131 @@
-//! The roofscape.
-//!
-//! This is the single most recognisable thing about a Chinese skyline and the
-//! thing a lazy port leaves out entirely: a flat lid with nothing on it.  A real
-//! roof carries a stair head house, a lift overrun, one to four **water tanks on
-//! legs** (the stainless drum every block has, because the mains pressure is not
-//! reliable), a satellite dish, an antenna mast, a run of clothes poles on a
-//! low-rise block, and on a newer one a PV array — plus the paved service strips
-//! and greening patches that tell you someone walks up here.  All of it is
-//! placed by rejection sampling against the roof outline, so nothing lands off
-//! the roof.
+//! Place roof equipment in a shared floor plan, measured along the building.
+//! Reserve space before emitting geometry so stair doors, heaters, plant and
+//! the parapet remain clear even on a narrow, notched or rotated roof.
 
 use urban::ModernBuilding;
 
+use super::cn_kit::{Frame, SUN_PLAN, face};
 use super::hash_u32;
-use crate::math::{Rng, Vec2, Vec3, point_in_ring, ring_centroid};
-use crate::mesh::MeshBuilder;
+use crate::math::{Rng, Vec2, Vec3, point_in_ring};
+use crate::mesh::{MeshBuilder, box_at};
 
-/// The roofscape of one building.  Rejection sampling inside the roof polygon,
-/// with a margin for each prop's own half-extent — the test
-/// `nothing_a_roof_prop_is_placed_off_the_roof` asserts this, because a tank
-/// hanging in the air beside a tower is the single most obvious tell of a
-/// procedural city.
-///
-/// A `residential` roof is a plain deck with one stair/lift core, set at a point
-/// the building id picks, and no second core beside it.
+#[derive(Clone, Copy)]
+struct Rect {
+    centre: Vec2,
+    half: Vec2,
+}
+
+impl Rect {
+    // Separating axes of a segment and a rectangle. This catches a notch
+    // passing through a footprint even if all four corners lie on the roof.
+    fn touches(self, a: Vec2, b: Vec2) -> bool {
+        let mid = (a + b) * 0.5 - self.centre;
+        let d = (b - a) * 0.5;
+        mid.x.abs() <= self.half.x + d.x.abs()
+            && mid.y.abs() <= self.half.y + d.y.abs()
+            && mid.cross(d).abs() <= self.half.x * d.y.abs() + self.half.y * d.x.abs()
+    }
+}
+
+pub(super) struct RoofLayout {
+    frame: Frame,
+    ring: Vec<Vec2>,
+    occupied: Vec<Rect>,
+}
+
+impl RoofLayout {
+    pub(super) fn new(ring: &[Vec2], frame: Option<&Frame>) -> Option<Self> {
+        let frame = if let Some(frame) = frame {
+            *frame
+        } else {
+            let i = *super::shell::front_edges(ring, 1).first()?;
+            let ea = (ring[(i + 1) % ring.len()] - ring[i]).normalize();
+            let mut eb = ea.left_normal();
+            if eb.dot(SUN_PLAN) > 0.0 {
+                eb = -eb;
+            }
+            let local: Vec<_> = ring
+                .iter()
+                .map(|p| Vec2::new(p.dot(ea), p.dot(eb)))
+                .collect();
+            let [x0, z0, x1, z1] = ring_extent(&local)?;
+            Frame {
+                o: ea * x0 + eb * z0,
+                ea,
+                eb,
+                len: x1 - x0,
+                depth: z1 - z0,
+            }
+        };
+        let ring = ring
+            .iter()
+            .map(|p| {
+                let d = *p - frame.o;
+                Vec2::new(d.dot(frame.ea), d.dot(frame.eb))
+            })
+            .collect();
+        Some(Self {
+            frame,
+            ring,
+            occupied: Vec::new(),
+        })
+    }
+
+    fn at(&self, p: Vec2) -> Vec2 {
+        self.frame.at(p.x, p.y)
+    }
+
+    /// Local metres. Keep at least 30 cm from the parapet, and clearance
+    /// between separate pieces of equipment, including access to fittings.
+    pub(super) fn reserve(&mut self, centre: Vec2, width: f32, depth: f32) -> bool {
+        let half = Vec2::new(width * 0.5, depth * 0.5);
+        if self.occupied.iter().any(|r| {
+            (centre.x - r.centre.x).abs() < half.x + r.half.x + 0.25
+                && (centre.y - r.centre.y).abs() < half.y + r.half.y + 0.25
+        }) {
+            return false;
+        }
+        let bounds = Rect {
+            centre,
+            half: half + Vec2::new(0.32, 0.32),
+        };
+        if !point_in_ring(centre, &self.ring)
+            || (0..self.ring.len())
+                .any(|i| bounds.touches(self.ring[i], self.ring[(i + 1) % self.ring.len()]))
+        {
+            return false;
+        }
+        self.occupied.push(Rect { centre, half });
+        true
+    }
+
+    pub(super) fn exclude(&mut self, frame: Frame) {
+        let d = frame.at(frame.len * 0.5, frame.depth * 0.5) - self.frame.o;
+        self.occupied.push(Rect {
+            centre: Vec2::new(d.dot(self.frame.ea), d.dot(self.frame.eb)),
+            half: Vec2::new(frame.len * 0.5, frame.depth * 0.5),
+        });
+    }
+
+    fn place(&mut self, rng: &mut Rng, width: f32, depth: f32) -> Option<Vec2> {
+        let x = width * 0.5 + 0.35;
+        let z = depth * 0.5 + 0.35;
+        if self.frame.len < 2.0 * x || self.frame.depth < 2.0 * z {
+            return None;
+        }
+        for _ in 0..18 {
+            let p = Vec2::new(
+                rng.range(x, self.frame.len - x),
+                rng.range(z, self.frame.depth - z),
+            );
+            if self.reserve(p, width, depth) {
+                return Some(self.at(p));
+            }
+        }
+        None
+    }
+}
+
 pub fn roofscape(
     building: &ModernBuilding,
     residential: bool,
@@ -31,435 +133,357 @@ pub fn roofscape(
     deck: f32,
     builder: &mut MeshBuilder,
 ) {
-    let Some(extent) = ring_extent(ring) else {
-        return;
-    };
-    let width = extent[2] - extent[0];
-    let depth = extent[3] - extent[1];
-    let mut rng = Rng::new(building.id ^ 0x9e37_79b9);
+    if let Some(mut layout) = RoofLayout::new(ring, None) {
+        layout.populate(building, residential, deck, builder);
+    }
+}
 
-    // Sample a centre inside the roof's bounding box, then require the *whole
-    // footprint* of the prop — its four corners, rotated the way `box_at`
-    // rotates them — to lie inside the roof polygon.  Checking only the centre
-    // is enough on an axis-aligned rectangle and wrong on any other footprint:
-    // a plant room then overhangs the parapet.
-    let place_checked = |rng: &mut Rng,
-                         sample_x: f32,
-                         sample_z: f32,
-                         hw: f32,
-                         hd: f32,
-                         rotation: f32|
-     -> Option<Vec2> {
-        if width < sample_x * 2.0 + 1.2 || depth < sample_z * 2.0 + 1.2 {
-            return None;
-        }
-        let (sin, cos) = rotation.sin_cos();
-        for _ in 0..24 {
-            let candidate = Vec2::new(
-                rng.range(extent[0] + sample_x, extent[2] - sample_x),
-                rng.range(extent[1] + sample_z, extent[3] - sample_z),
+impl RoofLayout {
+    pub(super) fn populate(
+        &mut self,
+        building: &ModernBuilding,
+        residential: bool,
+        deck: f32,
+        builder: &mut MeshBuilder,
+    ) {
+        let mut rng = Rng::new(building.id ^ 0x9e37_79b9);
+        let angle = self.frame.ea.angle();
+        let (width, depth) = (self.frame.len, self.frame.depth);
+        let village = building.use_type == urban::ParcelUse::Village;
+        // A crown with a machine room already owns the core.
+        if self.occupied.is_empty() {
+            let w = rng.range(3.2, 4.8);
+            let d = rng.range(2.6, 3.4);
+            let preferred = Vec2::new(
+                width * (0.25 + 0.5 * hash_u32(building.id, 127, 5)),
+                depth * 0.58,
             );
-            let fits = point_in_ring(candidate, ring)
-                && [(-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd)]
-                    .iter()
-                    .all(|(x, z)| {
-                        point_in_ring(
-                            Vec2::new(
-                                candidate.x + x * cos - z * sin,
-                                candidate.y + x * sin + z * cos,
-                            ),
-                            ring,
-                        )
-                    });
-            if fits {
-                return Some(candidate);
+            for k in [1.0, 0.8, 0.65] {
+                let (w, d) = (w * k, d * k);
+                // Include the door landing on the sunny side.
+                let (rw, rd) = (w + 0.4, d + 1.6);
+                let point = if self.reserve(preferred, rw, rd) {
+                    Some(self.at(preferred))
+                } else {
+                    self.place(&mut rng, rw, rd)
+                };
+                let Some(point) = point else { continue };
+                let head = point + self.frame.eb * 0.6;
+                let height = rng.range(2.5, 3.7);
+                box_at(
+                    builder,
+                    "trim.light",
+                    head,
+                    deck + height * 0.5,
+                    w,
+                    height,
+                    d,
+                    angle,
+                );
+                box_at(
+                    builder,
+                    "trim.dark",
+                    head,
+                    deck + height + 0.10,
+                    w + 0.4,
+                    0.20,
+                    d + 0.4,
+                    angle,
+                );
+                let door = head - self.frame.eb * (d * 0.5 + 0.025);
+                box_at(
+                    builder,
+                    "trim.dark",
+                    door,
+                    deck + 1.05,
+                    0.95,
+                    2.10,
+                    0.06,
+                    angle,
+                );
+                let pad = door - self.frame.eb * 0.61;
+                patch(builder, self.frame, pad, deck, 1.4, 1.2, false);
+                break;
             }
         }
-        None
-    };
-    let place = |rng: &mut Rng, half_x: f32, half_z: f32| -> Option<Vec2> {
-        place_checked(rng, half_x, half_z, half_x, half_z, 0.0)
-    };
-    // The same, for a box that is about to be rotated.  A rotated rectangle's
-    // axis-aligned half-extent is bigger than its own half-extent, and getting
-    // that wrong is how a plant room ends up overhanging a parapet.
-    let place_box = |rng: &mut Rng, w: f32, d: f32, rotation: f32| -> Option<Vec2> {
-        let (sin, cos) = rotation.sin_cos();
-        let (sin, cos) = (sin.abs(), cos.abs());
-        place_checked(
-            rng,
-            w * 0.5 * cos + d * 0.5 * sin,
-            w * 0.5 * sin + d * 0.5 * cos,
-            w * 0.5,
-            d * 0.5,
-            rotation,
-        )
-    };
-    // Whether a box of these half-extents, turned by `rotation`, lies wholly on the
-    // roof when its centre is at `candidate`.  The same corner test as above, for
-    // a point that is chosen rather than sampled.
-    let fits_at = |candidate: Vec2, hw: f32, hd: f32, rotation: f32| -> bool {
-        let (sin, cos) = rotation.sin_cos();
-        point_in_ring(candidate, ring)
-            && [(-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd)]
-                .iter()
-                .all(|(x, z)| {
-                    point_in_ring(
-                        Vec2::new(
-                            candidate.x + x * cos - z * sin,
-                            candidate.y + x * sin + z * cos,
-                        ),
-                        ring,
-                    )
-                })
-    };
+        if village && rng.chance(0.5) {
+            let (w, d) = (width * rng.range(0.3, 0.55), depth * 0.62);
+            if let Some(p) = self.place(&mut rng, w, d) {
+                let h = rng.range(2.4, 2.8);
+                let mat = if rng.chance(0.6) {
+                    "roof.steel"
+                } else {
+                    "trim.light"
+                };
+                box_at(builder, mat, p, deck + h * 0.5, w, h, d, angle);
+            }
+        } else if !residential
+            && building.floors >= 6
+            && let Some(p) = self.place(&mut rng, 2., 1.8)
+        {
+            let h = rng.range(1.7, 2.6);
+            box_at(builder, "trim.light", p, deck + h * 0.5, 2., h, 1.8, angle);
+        }
 
-    // A paved service strip around the stair head and a greening patch: someone
-    // walks up here, and the walkway is where the boots wear the membrane.  Both
-    // are `ground_uv` quads so the textured materials keep their UV layer whole.
-    roof_patches(&mut rng, ring, deck, builder);
-
-    // The stair head house (楼梯间) and the lift overrun beside it.  Two boxes and
-    // a dark door: the most reliable way to tell a Chinese roof from a western
-    // one at two hundred metres.
-    // A residential stair house stands square to its block; elsewhere it is turned.
-    let rotation = if residential {
-        0.0
-    } else {
-        rng.range(-0.35, 0.35)
-    };
-    let body_w = 3.2 + rng.unit() * 1.6;
-    let body_d = 2.6 + rng.unit() * 0.8;
-    let mut stair_house: Option<Vec2> = None;
-    // A residential block's one core is at a point the building id picks: on the
-    // long axis, set off the centreline to one side, so two slabs of an estate do
-    // not put their stair in the same place.  If that point does not fit, the
-    // core is sampled like every other prop.
-    let core_point = residential.then(|| {
-        let t = 0.2 + 0.6 * hash_u32(building.id, 127, 5);
-        let side = if hash_u32(building.id, 131, 5) < 0.5 {
-            -0.22
-        } else {
-            0.22
-        };
-        let mid_x = (extent[0] + extent[2]) * 0.5;
-        let mid_z = (extent[1] + extent[3]) * 0.5;
-        if width >= depth {
-            Vec2::new(extent[0] + width * t, mid_z + depth * side)
-        } else {
-            Vec2::new(mid_x + width * side, extent[1] + depth * t)
-        }
-    });
-    // A tower crown is a small roof: if the full-size head house does not fit,
-    // a smaller one does — real crowns carry a smaller machine room, not none.
-    let fitted = core_point
-        .and_then(|candidate| {
-            [1.0_f32, 0.8, 0.65].into_iter().find_map(|k| {
-                fits_at(
-                    candidate,
-                    (body_w * k + 0.40) * 0.5,
-                    (body_d * k + 0.40) * 0.5,
-                    0.0,
-                )
-                .then_some((candidate, k))
-            })
-        })
-        .or_else(|| {
-            [1.0_f32, 0.8, 0.65].into_iter().find_map(|k| {
-                place_box(&mut rng, body_w * k + 0.40, body_d * k + 0.40, rotation).map(|p| (p, k))
-            })
-        });
-    if let Some((point, k)) = fitted {
-        let (body_w, body_d) = (body_w * k, body_d * k);
-        let (cap_w, cap_d) = (body_w + 0.40, body_d + 0.40);
-        let height = 2.4 + rng.unit() * 1.5;
-        crate::mesh::box_at(
-            builder,
-            "trim.light",
-            point,
-            deck + height * 0.5,
-            body_w,
-            height,
-            body_d,
-            rotation,
-        );
-        // A capping slab, slightly oversized, the way a plant room is finished.
-        crate::mesh::box_at(
-            builder,
-            "trim.dark",
-            point,
-            deck + height + 0.10,
-            cap_w,
-            0.20,
-            cap_d,
-            rotation,
-        );
-        // The door facing the deck, and a flue beside the house: the kitchen and
-        // bathroom exhausts of the top floor go straight out here.
-        let outward = (point - ring_centroid(ring)).normalize();
-        let door = point - outward * (body_d * 0.5 - 0.02);
-        crate::mesh::box_at(
-            builder,
-            "trim.dark",
-            door,
-            deck + 1.05,
-            0.95,
-            2.1,
-            0.08,
-            rotation,
-        );
-        stair_house = Some(point);
-    }
-    // A village house's roof is the family's extra room (加建): a shed of blue
-    // steel sheet or white board over a third to two thirds of it, on about half
-    // the houses in photographs of Shenzhen and Guangzhou villages.
-    if building.use_type == urban::ParcelUse::Village && rng.chance(0.5) {
-        let share = rng.range(0.35, 0.7);
-        let (w, d) = if width >= depth {
-            (width * share, depth * 0.8)
-        } else {
-            (width * 0.8, depth * share)
-        };
-        if let Some(point) = place_box(&mut rng, w, d, 0.0) {
-            let h = 2.4 + rng.unit() * 0.4;
-            let material = if rng.chance(0.6) {
-                "roof.steel"
-            } else {
-                "trim.light"
-            };
-            crate::mesh::box_at(builder, material, point, deck + h * 0.5, w, h, d, 0.0);
-        }
-    }
-    // The lift overrun beside the stair house: a second core, which a residential
-    // roof does not carry.
-    if !residential {
-        let rotation = rng.range(-0.40, 0.40);
-        if let Some(point) = place_box(&mut rng, 2.0, 1.8, rotation) {
-            let height = 1.7 + rng.unit() * 0.9;
-            crate::mesh::box_at(
-                builder,
-                "trim.light",
-                point,
-                deck + height * 0.5,
-                2.0,
-                height,
-                1.8,
-                rotation,
-            );
-        }
-    }
-    // Exhaust flues (排烟道): a pair of stubby stacks with caps, usually against
-    // the stair house, on most roofs.
-    if rng.chance(0.7) {
-        let anchor = stair_house
-            .or_else(|| place(&mut rng, 0.45, 0.45))
-            .unwrap_or_else(|| {
-                Vec2::new((extent[0] + extent[2]) * 0.5, (extent[1] + extent[3]) * 0.5)
-            });
-        for (dx, dz, height) in [(0.55_f32, 0.30_f32, 1.1_f32), (0.95, -0.25, 1.5)] {
-            let base = Vec2::new(anchor.x + dx, anchor.y + dz);
-            if point_in_ring(base, ring) {
-                builder.tube(
+        condenser_bank(self, &mut rng, deck, builder);
+        if rng.chance(0.78)
+            && let Some(p) = self.place(&mut rng, 1.35, 0.6)
+        {
+            for (dx, h) in [(-0.37, 1.1), (0.37, 1.5)] {
+                let at = p + self.frame.ea * dx;
+                box_at(
+                    builder,
                     "trim.light",
-                    Vec3::new(base.x, deck, base.y),
-                    Vec3::new(base.x, deck + height, base.y),
-                    0.22,
-                    0.20,
+                    at,
+                    deck + (h - 0.2) * 0.5,
+                    0.42,
+                    h - 0.2,
+                    0.42,
+                    angle,
+                );
+                box_at(
+                    builder,
+                    "trim.dark",
+                    at,
+                    deck + h - 0.13,
+                    0.35,
+                    0.14,
+                    0.35,
+                    angle,
+                );
+                box_at(
+                    builder,
+                    "metal.ac",
+                    at,
+                    deck + h - 0.03,
+                    0.56,
+                    0.06,
+                    0.56,
+                    angle,
+                );
+            }
+        }
+        // A clear footprint for stays, including the whip cross-arm.
+        if building.floors >= 8 && rng.chance(0.55) {
+            let guys = building.floors >= 14;
+            let size = if guys { 4.6 } else { 1.2 };
+            if let Some(at) = self.place(&mut rng, size, size) {
+                mast(building.id, at, deck, rng.range(4., 8.), guys, builder);
+            }
+        }
+        if building.floors > 5 && rng.chance(0.35) {
+            let count = 2 + rng.int(3);
+            if let Some(at) = self.place(&mut rng, 1.1 * count as f32, 1.8) {
+                panels(self.frame, at, count, deck, builder);
+            }
+        }
+        if rng.chance(if residential { 0.72 } else { 0.36 }) {
+            let count = 1 + rng.int(2);
+            if let Some(p) = self.place(&mut rng, 1.85 * count as f32, 1.7) {
+                for i in 0..count {
+                    let x = 1.85 * (i as f32 - (count - 1) as f32 * 0.5);
+                    water_tank(&mut rng, p + self.frame.ea * x, deck, builder);
+                }
+            }
+        }
+        if building.floors <= 8
+            && residential
+            && let Some(at) = self.place(&mut rng, 2.3, 0.4)
+        {
+            let h = deck + rng.range(1.5, 2.1);
+            let a = at - self.frame.ea;
+            let b = at + self.frame.ea;
+            for p in [a, b] {
+                builder.tube(
+                    "trim.dark",
+                    Vec3::from_plan(p, deck),
+                    Vec3::from_plan(p, h),
+                    0.032,
+                    0.025,
                     4,
                     None,
                 );
-                // The cap slab, and the dark throat under it.
-                builder.wall(
-                    "trim.dark",
-                    base,
-                    base,
-                    deck + height - 0.16,
-                    deck + height,
-                    None,
-                );
-                builder.quad(
-                    "trim.dark",
-                    Vec3::new(base.x - 0.24, deck + height, base.y - 0.24),
-                    Vec3::new(base.x + 0.24, deck + height, base.y - 0.24),
-                    Vec3::new(base.x + 0.24, deck + height, base.y + 0.24),
-                    Vec3::new(base.x - 0.24, deck + height, base.y + 0.24),
-                    None,
-                );
             }
-        }
-    }
-
-    // Water tanks (水箱): a stainless drum on four short legs, which is the
-    // shape almost every block in the country has on its roof.
-    let tanks = 1 + rng.int(3);
-    for _ in 0..tanks {
-        if let Some(point) = place(&mut rng, 0.85, 0.85) {
-            water_tank(&mut rng, point, deck, builder);
-        }
-    }
-
-    // Condenser units, and a satellite dish on most roofs.  The condensers are
-    // placed as an aligned **bank** along one edge — plant lines up against the
-    // parapet, it is not scattered — with the odd stray unit beside them.
-    condenser_bank(&mut rng, ring, deck, builder);
-    for _ in 0..(1 + rng.int(3)) {
-        let w = 0.90 + rng.unit() * 0.55;
-        let d = 0.70 + rng.unit() * 0.40;
-        let rotation = rng.range(-0.6, 0.6);
-        if let Some(point) = place_box(&mut rng, w, d, rotation) {
-            crate::mesh::box_at(builder, "metal.ac", point, deck + 0.50, w, 1.0, d, rotation);
-        }
-    }
-    if rng.chance(0.7)
-        && let Some(point) = place(&mut rng, 0.80, 0.55)
-    {
-        let height = 0.9 + rng.unit() * 0.7;
-        builder.tube(
-            "trim.dark",
-            Vec3::new(point.x, deck, point.y),
-            Vec3::new(point.x, deck + height, point.y),
-            0.06,
-            0.05,
-            4,
-            None,
-        );
-        // The dish: a shallow cone, which is all a 35 cm dish is at any distance
-        // a viewer can see one from.
-        builder.tube(
-            "metal.ac",
-            Vec3::new(point.x, deck + height, point.y),
-            Vec3::new(point.x + 0.30, deck + height + 0.28, point.y),
-            0.10,
-            0.38,
-            8,
-            None,
-        );
-    }
-
-    // An antenna mast (天线), on the taller buildings.  A tapered tube with a
-    // cross-arm and a couple of whips: from a kilometre away this is the
-    // silhouette detail that says "city" rather than "blockout".
-    if building.floors >= 8 {
-        // A guyed mast's anchors reach 2.2 m out from the mast, so the mast is
-        // placed far enough in that the wires land on the deck, not in the air
-        // beside it.
-        let guy_margin = if building.floors >= 14 { 2.6 } else { 0.0 };
-        if let Some(point) = place(&mut rng, 0.70 + guy_margin, 0.25 + guy_margin) {
-            mast(
-                building.id,
-                point,
-                deck,
-                4.0 + rng.unit() * 5.0,
-                building.floors >= 14,
-                builder,
-            );
-        }
-    }
-
-    // Clothes poles (晾衣杆) on a low roof: two uprights and a rail, which is what
-    // a Chinese apartment roof is actually for half the year.
-    if building.floors <= 8
-        && let Some(point) = place(&mut rng, 1.30, 0.35)
-    {
-        let height = 1.5 + rng.unit() * 0.6;
-        for offset in [-1.0_f32, 1.0] {
             builder.tube(
                 "trim.dark",
-                Vec3::new(point.x + offset, deck, point.y),
-                Vec3::new(point.x + offset, deck + height, point.y),
-                0.045,
-                0.040,
+                Vec3::from_plan(a, h),
+                Vec3::from_plan(b, h),
+                0.025,
+                0.025,
                 4,
                 None,
             );
         }
-        builder.tube(
-            "trim.dark",
-            Vec3::new(point.x - 1.1, deck + height, point.y),
-            Vec3::new(point.x + 1.1, deck + height, point.y),
-            0.030,
-            0.030,
-            4,
-            None,
-        );
-    }
-
-    // A PV array on some roofs: a tilted frame of dark panels on a low rail.
-    if building.floors > 5 && rng.chance(0.35) {
-        // The array's own axes are rotated, so its half-extent is 1.5 m in both
-        // world axes whatever the tilt.
-        if let Some(point) = place(&mut rng, 1.55, 1.55) {
-            let (sin, cos) = (0.28_f32).sin_cos();
-            let (lx, lz) = (cos, sin);
-            let tilt = 0.62_f32;
-            let corners = [
-                point + Vec2::new(-lx, -lz) * 1.5,
-                point + Vec2::new(lx, -lz) * 1.5,
-                point + Vec2::new(lx, lz) * 1.5,
-                point + Vec2::new(-lx, lz) * 1.5,
-            ];
-            for index in 0..4 {
-                let a = corners[index];
-                let b = corners[(index + 1) % 4];
-                builder.quad(
-                    "trim.dark",
-                    Vec3::from_plan(a, deck + 0.20),
-                    Vec3::from_plan(b, deck + 0.20),
-                    Vec3::from_plan(b, deck + 0.20 + tilt),
-                    Vec3::from_plan(a, deck + 0.20 + tilt),
-                    None,
-                );
-            }
-            for index in [0usize, 2] {
-                let a = corners[index];
-                let b = corners[(index + 1) % 4];
-                builder.wall("metal.ac", a, b, deck, deck + 0.20, None);
-            }
+        if rng.chance(0.3)
+            && let Some(p) = self.place(&mut rng, 1.4, 1.4)
+        {
+            let h = deck + rng.range(0.9, 1.6);
+            let top = Vec3::from_plan(p, h);
+            builder.tube(
+                "trim.dark",
+                Vec3::from_plan(p, deck),
+                top,
+                0.05,
+                0.04,
+                5,
+                None,
+            );
+            builder.tube(
+                "metal.ac",
+                top,
+                Vec3::from_plan(p - self.frame.eb * 0.26, h + 0.23),
+                0.08,
+                0.36,
+                10,
+                None,
+            );
+        }
+        if rng.chance(0.35)
+            && let Some(at) = self.place(&mut rng, 4., 2.4)
+        {
+            patch(builder, self.frame, at, deck, 4., 2.4, true);
         }
     }
 }
 
-/// A stainless water tank on four short legs, with its lid collar.  Split out so
-/// the stepped slab ends can grow one too.
-fn water_tank(rng: &mut Rng, point: Vec2, deck: f32, builder: &mut MeshBuilder) {
-    let leg = 0.55 + rng.unit() * 0.35;
-    let radius = 0.55 + rng.unit() * 0.25;
-    let drum = 1.0 + rng.unit() * 0.7;
-    for (dx, dz) in [(-0.45, -0.45), (0.45, -0.45), (0.45, 0.45), (-0.45, 0.45)] {
-        builder.tube(
-            "trim.dark",
-            Vec3::new(point.x + dx, deck, point.y + dz),
-            Vec3::new(point.x + dx, deck + leg, point.y + dz),
-            0.05,
-            0.05,
-            3,
+fn patch(
+    builder: &mut MeshBuilder,
+    frame: Frame,
+    centre: Vec2,
+    deck: f32,
+    w: f32,
+    d: f32,
+    green: bool,
+) {
+    let a = frame.ea * (w * 0.5);
+    let b = frame.eb * (d * 0.5);
+    let ring = [
+        centre - a - b,
+        centre + a - b,
+        centre + a + b,
+        centre - a + b,
+    ];
+    if green {
+        builder.ground_uv("parcel.green", &ring, deck + 0.14, None);
+        for i in 0..4 {
+            let (p, q) = (ring[i], ring[(i + 1) % 4]);
+            box_at(
+                builder,
+                "trim.dark",
+                (p + q) * 0.5,
+                deck + 0.09,
+                p.distance(q),
+                0.18,
+                0.06,
+                (q - p).angle(),
+            );
+        }
+    } else {
+        builder.ground_uv("parcel.paving", &ring, deck + 0.02, None);
+    }
+}
+
+/// Tilt the collector towards the sunny side. A single shallow frame carries
+/// separated blue modules, two horizontal bearers and front and rear feet.
+fn panels(frame: Frame, centre: Vec2, count: u32, deck: f32, builder: &mut MeshBuilder) {
+    let width = 1.1 * count as f32;
+    let angle = frame.ea.angle();
+    for sign in [-1., 1.] {
+        let z = 0.70 * sign;
+        let h = 0.64 + z * 0.45;
+        let p = centre + frame.eb * z;
+        box_at(
+            builder,
+            "metal.ac",
+            p,
+            deck + h - 0.04,
+            width,
+            0.08,
+            0.08,
+            angle,
+        );
+        for side in [-1., 1.] {
+            let foot = p + frame.ea * (side * (width * 0.5 - 0.2));
+            box_at(
+                builder,
+                "trim.dark",
+                foot,
+                deck + (h - 0.08) * 0.5,
+                0.07,
+                h - 0.08,
+                0.07,
+                angle,
+            );
+        }
+    }
+    let at = |x: f32, z: f32, lift: f32| {
+        Vec3::from_plan(
+            centre + frame.ea * x + frame.eb * z,
+            deck + 0.64 + z * 0.45 + lift,
+        )
+    };
+    let up = Vec3::new(0., 1., 0.);
+    let panel = |x0, x1, z: f32, l| [at(x0, -z, l), at(x1, -z, l), at(x1, z, l), at(x0, z, l)];
+    face(
+        builder,
+        "metal.ac",
+        panel(-width * 0.5, width * 0.5, 0.88, 0.),
+        up,
+        None,
+        None,
+    );
+    for i in 0..count {
+        let x = i as f32 * 1.1 - width * 0.5;
+        face(
+            builder,
+            "solar.tubes",
+            panel(x + 0.025, x + 1.075, 0.85, 0.015),
+            up,
+            None,
             None,
         );
     }
+}
+
+/// The tank is a closed drum. Smooth radial normals carry the highlight
+/// between panels, with a rolled shoulder and a flat access lid.
+fn water_tank(rng: &mut Rng, point: Vec2, deck: f32, builder: &mut MeshBuilder) {
+    let leg = rng.range(0.45, 0.8);
+    let radius = rng.range(0.58, 0.79);
+    let drum = rng.range(1., 1.7);
     let base = deck + leg;
-    // Six sides.  A stainless drum is 1.1 m across and the closest a viewer ever
-    // gets is a hundred metres, so seven sides buys nothing and every roof in
-    // the city pays for it.
-    builder.tube(
-        "metal.ac",
-        Vec3::new(point.x, base, point.y),
-        Vec3::new(point.x, base + drum, point.y),
-        radius,
-        radius * 0.94,
-        6,
-        None,
-    );
-    // A collar at the top, so the drum reads as a tank with a lid rather than as
-    // an open pipe.
-    builder.tube(
-        "metal.ac",
-        Vec3::new(point.x, base + drum - 0.10, point.y),
-        Vec3::new(point.x, base + drum, point.y),
-        radius * 1.06,
-        radius * 1.02,
-        6,
-        None,
-    );
+    let top = base + drum;
+    for dx in [-0.34, 0.34] {
+        for dz in [-0.34, 0.34] {
+            let p = point + Vec2::new(dx, dz);
+            builder.tube(
+                "trim.dark",
+                Vec3::from_plan(p, deck),
+                Vec3::from_plan(p, base),
+                0.05,
+                0.05,
+                4,
+                None,
+            );
+        }
+    }
+    let normal = |i: usize| {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
+        Vec3::new(c, 0., s)
+    };
+    let base = Vec3::from_plan(point, base);
+    let top = Vec3::from_plan(point, top);
+    for i in 0..12 {
+        let (a, b) = (normal(i), normal((i + 1) % 12));
+        let (lo_a, lo_b) = (base + a * radius, base + b * radius);
+        let (hi_a, hi_b) = (top + a * radius, top + b * radius);
+        let crown = top + Vec3::new(0., 0.1, 0.);
+        let (cap_a, cap_b) = (crown + a * (radius * 0.87), crown + b * (radius * 0.87));
+        builder.quad_shaded("metal.ac", (lo_a, a), (hi_a, a), (hi_b, b), (lo_b, b), None);
+        builder.quad("metal.ac", hi_a, cap_a, cap_b, hi_b, None);
+        builder.tri_flat("metal.ac", crown, cap_b, cap_a, None);
+        builder.tri_flat("metal.ac", base, lo_a, lo_b, None);
+    }
 }
 
 /// An antenna mast with a cross-arm, three whips and — on tall buildings — three
@@ -507,7 +531,7 @@ fn mast(id: u32, point: Vec2, deck: f32, height: f32, guys: bool, builder: &mut 
             builder.tube(
                 "trim.dark",
                 Vec3::new(point.x, deck + height * 0.92, point.y),
-                Vec3::new(anchor.x, deck + 0.12, anchor.y),
+                Vec3::new(anchor.x, deck, anchor.y),
                 0.014,
                 0.010,
                 3,
@@ -517,123 +541,104 @@ fn mast(id: u32, point: Vec2, deck: f32, height: f32, guys: bool, builder: &mut 
     }
 }
 
-/// Paved service strips and greening patches: the marks of a roof people walk
-/// on.  Both are inset well inside the parapet and emitted with `ground_uv` so
-/// the textured `parcel.paving` / `parcel.green` groups keep every UV.
-fn roof_patches(rng: &mut Rng, ring: &[Vec2], deck: f32, builder: &mut MeshBuilder) {
-    let Some([min_x, min_y, max_x, max_y]) = ring_extent(ring) else {
-        return;
-    };
-    let (w, d) = (max_x - min_x, max_y - min_y);
-    if w < 6.0 || d < 5.0 {
-        return;
-    }
-    let centre = ring_centroid(ring);
-    // A walkway strip 0.9 m wide across the short axis, offset by a third.
-    let strip_at = min_y + d * (0.3 + rng.unit() * 0.2);
-    let strip = vec![
-        Vec2::new(min_x + w * 0.2, strip_at),
-        Vec2::new(max_x - w * 0.2, strip_at),
-        Vec2::new(max_x - w * 0.2, strip_at + 0.9),
-        Vec2::new(min_x + w * 0.2, strip_at + 0.9),
-    ];
-    if strip.iter().all(|point| point_in_ring(*point, ring)) {
-        builder.ground_uv("parcel.paving", &strip, deck + 0.015, None);
-    }
-    // A greening patch on a third of the roofs: planter beds on sleepers.
-    if rng.chance(0.35) {
-        let (pw, pd) = ((w * 0.22).min(3.2), (d * 0.24).min(2.6));
-        let at = centre + Vec2::new((rng.unit() - 0.5) * w * 0.3, (rng.unit() - 0.5) * d * 0.3);
-        let patch = vec![
-            Vec2::new(at.x - pw, at.y - pd),
-            Vec2::new(at.x + pw, at.y - pd),
-            Vec2::new(at.x + pw, at.y + pd),
-            Vec2::new(at.x - pw, at.y + pd),
-        ];
-        if patch.iter().all(|point| point_in_ring(*point, ring)) {
-            builder.ground_uv("parcel.green", &patch, deck + 0.05, None);
-            // The sleeper edges that hold the bed.
-            for index in 0..4 {
-                let a = patch[index];
-                let b = patch[(index + 1) % 4];
-                builder.wall("trim.dark", a, b, deck, deck + 0.18, None);
-            }
-        }
-    }
-}
-
-/// A row of condenser units lined along one roof edge — rooftop plant is banked
-/// against the parapet, never scattered — plus the odd stray.
-fn condenser_bank(rng: &mut Rng, ring: &[Vec2], deck: f32, builder: &mut MeshBuilder) {
-    let Some([min_x, min_y, max_x, max_y]) = ring_extent(ring) else {
-        return;
-    };
-    let (w, d) = (max_x - min_x, max_y - min_y);
-    if w < 7.0 || d < 4.0 {
-        return;
-    }
-    // Along the long axis, in the first unit-width inside the parapet.
-    let count = 3 + rng.int(3);
-    let pitch = 1.1_f32;
-    let start = if w >= d { min_x + 1.2 } else { min_y + 1.2 };
-    for index in 0..count {
-        let at = start + index as f32 * pitch;
-        let unit = if w >= d {
-            if at > max_x - 1.2 {
-                break;
-            }
-            Vec2::new(at, min_y + 0.65)
-        } else {
-            if at > max_y - 1.2 {
-                break;
-            }
-            Vec2::new(min_x + 0.65, at)
-        };
-        if !point_in_ring(unit, ring) {
+/// Units share a level service plinth. Try both long parapets, keeping the
+/// whole row clear of stair rooms and any notches in the building outline.
+fn condenser_bank(layout: &mut RoofLayout, rng: &mut Rng, deck: f32, builder: &mut MeshBuilder) {
+    let frame = layout.frame;
+    let angle = frame.ea.angle();
+    let t = rng.range(0.2, 0.8);
+    for count in (2..=3 + rng.int(3)).rev() {
+        let width = count as f32 * 1.1;
+        if width > frame.len - 1. {
             continue;
         }
-        crate::mesh::box_at(
-            builder,
-            "metal.ac",
-            unit,
-            deck + 0.42,
-            0.92,
-            0.84,
-            0.40,
-            if w >= d {
-                0.0
-            } else {
-                std::f32::consts::FRAC_PI_2
-            },
-        );
+        let x = width * 0.5 + (frame.len - width) * t;
+        for side in [1., -1.] {
+            let z = frame.depth * 0.5 + side * (frame.depth * 0.5 - 0.98);
+            let at = Vec2::new(x, z);
+            if !layout.reserve(at, width, 0.65) {
+                continue;
+            }
+            let p = layout.at(at);
+            box_at(
+                builder,
+                "trim.dark",
+                p,
+                deck + 0.07,
+                width,
+                0.14,
+                0.58,
+                angle,
+            );
+            for k in 0..count {
+                let centre = p + frame.ea * (1.1 * (k as f32 + 0.5) - width * 0.5);
+                box_at(
+                    builder,
+                    "metal.ac",
+                    centre,
+                    deck + 0.56,
+                    0.92,
+                    0.84,
+                    0.48,
+                    angle,
+                );
+                super::cn_kit::fan_grille(
+                    builder,
+                    centre - frame.eb * (side * 0.248),
+                    deck + 0.56,
+                    -frame.eb * side,
+                    0.31,
+                );
+            }
+            return;
+        }
     }
 }
 
-/// Working plant on a tower's podium deck: an AC bank, a couple of tanks' worth
-/// of pipework and a greening patch — the 裙房 roof is where the residents walk
-/// the dog.
+/// Place equipment on the exposed podium terrace. Excluding the footprint
+/// of the shaft also prevents equipment from protruding through its walls.
 pub fn podium_deck_props(
     building: &ModernBuilding,
-    ring: &[Vec2],
+    outer: &[Vec2],
+    shaft: &[Vec2],
     deck: f32,
     builder: &mut MeshBuilder,
 ) {
-    let mut rng = Rng::new(building.id ^ 0x51f3_1e0d);
-    condenser_bank(&mut rng, ring, deck, builder);
-    roof_patches(&mut rng, ring, deck, builder);
-}
-
-/// A mast and a condenser on a small topmost crown step, for the tallest towers.
-pub fn crown_mast(id: u32, ring: &[Vec2], deck: f32, builder: &mut MeshBuilder) {
-    let Some(extent) = ring_extent(ring) else {
+    let Some(mut layout) = RoofLayout::new(outer, None) else {
         return;
     };
-    let centre = Vec2::new((extent[0] + extent[2]) * 0.5, (extent[1] + extent[3]) * 0.5);
-    if point_in_ring(centre, ring) {
-        mast(id, centre, deck, 5.5, false, builder);
+    let frame = layout.frame;
+    let local: Vec<_> = shaft
+        .iter()
+        .map(|p| {
+            let d = *p - frame.o;
+            Vec2::new(d.dot(frame.ea), d.dot(frame.eb))
+        })
+        .collect();
+    let Some([x0, z0, x1, z1]) = ring_extent(&local) else {
+        return;
+    };
+    layout.occupied.push(Rect {
+        centre: Vec2::new((x0 + x1) * 0.5, (z0 + z1) * 0.5),
+        half: Vec2::new((x1 - x0) * 0.5, (z1 - z0) * 0.5),
+    });
+    let mut rng = Rng::new(building.id ^ 0x51f3_1e0d);
+    condenser_bank(&mut layout, &mut rng, deck, builder);
+    if let Some(at) = layout.place(&mut rng, 4., 1.4) {
+        patch(builder, frame, at, deck, 4., 1.4, true);
+    }
+}
+
+pub fn crown_mast(id: u32, ring: &[Vec2], deck: f32, builder: &mut MeshBuilder) {
+    let Some(mut layout) = RoofLayout::new(ring, None) else {
+        return;
+    };
+    let mid = Vec2::new(layout.frame.len, layout.frame.depth) * 0.5;
+    if layout.reserve(mid, 1.2, 1.2) {
+        mast(id, layout.at(mid), deck, 5.5, false, builder);
     }
     let mut rng = Rng::new(id ^ 0x1f2e_3d4c);
-    condenser_bank(&mut rng, ring, deck, builder);
+    condenser_bank(&mut layout, &mut rng, deck, builder);
 }
 
 pub(crate) fn ring_extent(ring: &[Vec2]) -> Option<[f32; 4]> {
@@ -667,6 +672,91 @@ mod tests {
             block_size_metres: 110.0,
             ..ModernChinaSpec::default()
         })
+    }
+
+    #[test]
+    fn a_notch_cannot_cross_equipment_even_when_its_corners_fit() {
+        let frame = Frame {
+            o: Vec2::new(-130.0, 570.0),
+            ea: Vec2::new(0.8, -0.6),
+            eb: Vec2::new(0.6, 0.8),
+            len: 24.0,
+            depth: 14.0,
+        };
+        let notch = super::super::cn_kit::Notch {
+            x0: 6.0,
+            x1: 7.0,
+            depth: 4.0,
+        };
+        let ring = super::super::cn_kit::notched_plan(&frame, &[notch], &[]);
+        let mut layout = RoofLayout::new(&ring, Some(&frame)).unwrap();
+        // The centre and four corners are inside, but the light well
+        // crosses the left side of the proposed bank.
+        assert!(!layout.reserve(Vec2::new(8., 2.), 5., 1.));
+        assert!(layout.reserve(Vec2::new(8., 5.), 5., 1.));
+        assert!(!layout.reserve(Vec2::new(11.1, 5.), 1., 1.));
+        assert!(layout.reserve(Vec2::new(11.4, 5.), 1., 1.));
+        assert!(!layout.reserve(Vec2::new(17., 0.7), 1., 1.));
+    }
+
+    #[test]
+    fn mirrored_roofs_keep_the_collector_facing_the_sun() {
+        for sign in [-1.0, 1.0] {
+            let f = Frame {
+                o: Vec2::ZERO,
+                ea: Vec2::new(0.8, -0.6) * sign,
+                eb: Vec2::new(0.6, 0.8),
+                len: 22.0,
+                depth: 12.0,
+            };
+            let mut builder = MeshBuilder::new();
+            panels(f, f.at(4., 4.), 3, 20., &mut builder);
+            let geo = builder.build();
+            let panel = geo
+                .meshes
+                .iter()
+                .find(|g| g.material == "solar.tubes")
+                .unwrap();
+            assert_eq!(panel.indices.len(), 18);
+            for n in panel.normals.chunks_exact(3) {
+                assert!(Vec2::new(n[0], n[2]).dot(SUN_PLAN) > 0.3 && n[1] > 0.8);
+            }
+            let feet = geo
+                .meshes
+                .iter()
+                .find(|g| g.material == "trim.dark")
+                .unwrap();
+            let low = feet
+                .positions
+                .chunks_exact(3)
+                .map(|p| p[1])
+                .fold(f32::MAX, f32::min);
+            assert!((low - 20.).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn tower_plant_stays_on_the_exposed_terrace() {
+        let rect = |a: f32, b: f32| {
+            vec![
+                Vec2::new(a, a),
+                Vec2::new(24. - a, a),
+                Vec2::new(24. - a, b),
+                Vec2::new(a, b),
+            ]
+        };
+        let (outer, shaft) = (rect(0., 18.), rect(3., 15.));
+        let city = city();
+        let mut builder = MeshBuilder::new();
+        podium_deck_props(&city.buildings[0], &outer, &shaft, 8., &mut builder);
+        let geo = builder.build();
+        assert!(!geo.meshes.is_empty());
+        for mesh in geo.meshes {
+            for v in mesh.positions.chunks_exact(3) {
+                let p = Vec2::new(v[0], v[2]);
+                assert!(point_in_ring(p, &outer) && !point_in_ring(p, &shaft));
+            }
+        }
     }
 
     /// The roofscape, asserted on the built geometry.  A Chinese roof is never

@@ -78,100 +78,267 @@ pub fn yaw_along_z(direction: Vec2) -> f32 {
     direction.x.atan2(direction.y)
 }
 
-/// A Chinese road lamp, at true metric size.
-///
-/// # Not a European swan neck
-///
-/// The bracket is a **short, straight, near-horizontal arm** — 2.4 m of reach at
-/// about 9 m of height — and the luminaire is a flat box slung under its tip.
-/// The graceful upswept swan neck is not what stands over a Chinese arterial, and
-/// the difference is visible in silhouette from 200 m away.
-///
-/// # Authored at true size, not unit height
-///
-/// The crate's other prototypes are authored at unit height and scaled by the
-/// instance matrix, which stretches *everything* vertically: a unit-height
-/// luminaire 0.08 m tall becomes 0.7 m of luminaire on a 9 m pole.  A lamp is
-/// the one object where that is not acceptable, because the arm and the luminaire
-/// are read as a shape rather than as a height.  So this prototype is at true
-/// metres and is placed with a scale of 1.0, which also means its silhouette is
-/// identical on every road class.
-fn street_lamp(builder: &mut MeshBuilder, key: &str) {
-    declare(builder);
-    let pole_height = 9.0_f32;
-    let reach = 2.4_f32;
-    // A tapered column: 240 mm at the base, 120 mm at the head.
-    bar(
-        builder,
-        key,
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, pole_height, 0.0),
-        0.12,
-        0.06,
-        8,
-    );
-    // A short, straight, near-horizontal bracket.  It rises 350 mm over its
-    // reach — a lamp bracket, not a curve.
-    let shoulder = Vec3::new(0.0, pole_height - 0.35, 0.0);
-    let tip = Vec3::new(0.0, pole_height, reach);
-    bar(builder, key, shoulder, tip, 0.055, 0.045, 6);
-    // The luminaire: a shallow box slung under the tip, long axis across the arm.
-    box_at(
-        builder,
-        key,
-        Vec2::new(0.0, reach - 0.2),
-        pole_height - 0.16,
-        0.34,
-        0.13,
-        0.82,
-        0.0,
-    );
-    // A maintenance hatch at two metres, which is the detail that makes a pole
-    // read as a pole rather than as a line.
-    box_at(
-        builder,
-        key,
-        Vec2::new(0.0, 0.0),
-        2.0,
-        0.26,
-        0.42,
-        0.22,
-        0.0,
-    );
+/// Metric dimensions for a tapered street column. Reach is measured to the
+/// centre of the optical panel. Single arms face +Z in the prototype.
+pub(crate) struct RoadLamp {
+    pub height: f32,
+    pub reach: f32,
+    pub double: bool,
 }
 
-/// A lamp for the middle of a divided road, at true metric size: one 12 m
-/// column on the median and an arm over each carriageway, the 双臂路灯 of
-/// every Chinese boulevard. Its arms reach along local `±Z`.
-fn median_lamp(builder: &mut MeshBuilder, key: &str) {
-    declare(builder);
-    let height = 12.0_f32;
-    let reach = 2.8_f32;
-    bar(
-        builder,
-        key,
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, height, 0.0),
-        0.15,
-        0.07,
-        8,
-    );
-    for side in [-1.0_f32, 1.0] {
-        let shoulder = Vec3::new(0.0, height - 0.5, 0.0);
-        let tip = Vec3::new(0.0, height, side * reach);
-        bar(builder, key, shoulder, tip, 0.06, 0.045, 6);
-        box_at(
-            builder,
+const KERB_LAMP: RoadLamp = RoadLamp {
+    height: 9.,
+    reach: 2.4,
+    double: false,
+};
+const MEDIAN_LAMP: RoadLamp = RoadLamp {
+    height: 12.,
+    reach: 2.8,
+    double: true,
+};
+
+/// Conservative cylindrical clearance about the full fitting, including the
+/// outer end of the housing. Test the local height of each ramp segment.
+pub(crate) fn clears_decks<'a>(
+    decks: impl IntoIterator<Item = &'a crate::network::Road>,
+    base: Vec3,
+    height: f32,
+    reach: f32,
+) -> bool {
+    let p = Vec2::new(base.x, base.z);
+    decks.into_iter().all(|road| {
+        let depth = if road.bridge {
+            crate::street::river_girder_depth(road.deck_thickness)
+        } else if road.is_motorway() {
+            if road.oneway { 1.6 } else { 2.1 }
+        } else {
+            road.deck_thickness
+        };
+        let clearance = road.half_width() + reach + 0.4;
+        road.carriageway.points().windows(2).all(|ab| {
+            let [a, b] = [ab[0], ab[1]];
+            if a.y.min(b.y) > base.y + height + depth + 0.3
+                || (p.x - a.x.min(b.x)) < -clearance
+                || p.x - a.x.max(b.x) > clearance
+                || (p.y - a.z.min(b.z)) < -clearance
+                || p.y - a.z.max(b.z) > clearance
+            {
+                return true;
+            }
+            crate::math::point_segment_distance(p, Vec2::new(a.x, a.z), Vec2::new(b.x, b.z))
+                > clearance
+        })
+    })
+}
+
+const ZINC: [f32; 3] = [0.27, 0.30, 0.32];
+const CAST: [f32; 3] = [0.13, 0.15, 0.16];
+const GASKET: [f32; 3] = [0.025, 0.030, 0.035];
+const OPTIC: [f32; 3] = [0.83, 0.86, 0.84];
+const UP: Vec3 = Vec3::new(0., 1., 0.);
+
+impl RoadLamp {
+    /// Street prototypes and baked bridge lamps share the same fittings.
+    /// Bridge lamps omit the small fasteners and door on the inaccessible side.
+    pub(crate) fn build(
+        &self,
+        b: &mut MeshBuilder,
+        key: &str,
+        base: Vec3,
+        across: Vec2,
+        on_deck: bool,
+    ) {
+        b.style(
             key,
-            Vec2::new(0.0, side * (reach - 0.2)),
-            height - 0.16,
-            0.34,
-            0.13,
-            0.82,
-            0.0,
+            GroupStyle {
+                cast_shadow: true,
+                ..Default::default()
+            },
         );
+        let z = Vec3::from_plan(across.normalize(), 0.);
+        let x = UP.cross(z);
+        let at = |u: f32, h: f32, v: f32| base + x * u + UP * h + z * v;
+        let r = if self.double { 0.15 } else { 0.12 };
+        let tip = if self.double { 0.07 } else { 0.06 };
+        let top = self.height - 0.19;
+        // Anchor plate, grout bed and nuts on a square bolt pattern.
+        let half = r + 0.058;
+        let square = |d: f32, h: f32| [at(-d, h, -d), at(-d, h, d), at(d, h, d), at(d, h, -d)];
+        let plate = square(half, 0.065);
+        let foot = square(half + 0.012, 0.);
+        for i in 0..4 {
+            let j = (i + 1) % 4;
+            b.quad(key, foot[i], foot[j], plate[j], plate[i], Some(CAST));
+            if !on_deck {
+                let c = plate[i].lerp(at(0., 0.065, 0.), 0.23);
+                let rim: [_; 6] = std::array::from_fn(|k| {
+                    let (sin, cos) = (k as f32 * std::f32::consts::TAU / 6.).sin_cos();
+                    c + UP * 0.032 + (x * cos - z * sin) * 0.021
+                });
+                for k in 0..6 {
+                    let j = (k + 1) % 6;
+                    b.quad(
+                        key,
+                        rim[k] - UP * 0.032,
+                        rim[j] - UP * 0.032,
+                        rim[j],
+                        rim[k],
+                        Some(CAST),
+                    );
+                }
+                b.fan(key, &rim, Some(ZINC), UP);
+            }
+        }
+        b.quad(key, plate[0], plate[1], plate[2], plate[3], Some(ZINC));
+
+        // Octagonal folded shaft. Cut the rear flat at service height and
+        // return its four edges to a recessed cover facing the footway.
+        let section = |h: f32| -> [_; 8] {
+            let radius = r + (tip - r) * (h - 0.065) / (top - 0.065);
+            std::array::from_fn(|i| {
+                let (s, c) = ((i as f32 - 0.5) * std::f32::consts::FRAC_PI_4).sin_cos();
+                at(radius * s, h, -radius * c)
+            })
+        };
+        let low = section(0.065);
+        let mut high = section(top);
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            if i != 0 || on_deck {
+                b.quad(key, low[i], high[i], high[j], low[j], Some(ZINC));
+                continue;
+            }
+            let door_y = if self.double { 1.1 } else { 0.57 };
+            let a = section(door_y);
+            let d = section(door_y + 0.42);
+            b.quad(key, low[i], a[i], a[j], low[j], Some(ZINC));
+            b.quad(key, d[i], high[i], high[j], d[j], Some(ZINC));
+            let rim = [a[i], d[i], d[j], a[j]];
+            let inner = rim.map(|p| p + z * 0.009);
+            for k in 0..4 {
+                let l = (k + 1) % 4;
+                b.quad(key, rim[k], rim[l], inner[l], inner[k], Some(GASKET));
+            }
+            b.quad(key, inner[0], inner[1], inner[2], inner[3], Some(CAST));
+            let lock = inner[1].lerp(inner[2], 0.5) - UP * 0.046 - z * 0.002;
+            let stud = |u: f32, h: f32| lock + x * u + UP * h;
+            b.quad(
+                key,
+                stud(-0.01, -0.01),
+                stud(-0.01, 0.01),
+                stud(0.01, 0.01),
+                stud(0.01, -0.01),
+                Some(ZINC),
+            );
+        }
+        high.reverse();
+        b.fan(key, &high, Some(CAST), UP);
+        let shoulder = at(0., self.height - 0.44, 0.);
+        let collar = |i: usize, h: f32| {
+            let (s, c) = (i as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+            shoulder + UP * h + (x * c - z * s) * (tip + 0.014)
+        };
+        for i in 0..8 {
+            let j = (i + 1) % 8;
+            b.quad(
+                key,
+                collar(i, -0.09),
+                collar(j, -0.09),
+                collar(j, 0.09),
+                collar(i, 0.09),
+                Some(CAST),
+            );
+        }
+        self.arm(b, key, shoulder, x, z);
+        if self.double {
+            self.arm(b, key, shoulder, -x, -z);
+        }
     }
-    box_at(builder, key, Vec2::new(0.0, 0.0), 2.0, 0.3, 0.45, 0.26, 0.0);
+
+    fn arm(&self, b: &mut MeshBuilder, key: &str, shoulder: Vec3, x: Vec3, z: Vec3) {
+        // The upsweep flattens at the slip fitter so both lenses face down.
+        let tip = shoulder + z * self.reach + UP * 0.44;
+        let ring = |centre: Vec3, radius: f32| -> [_; 6] {
+            std::array::from_fn(|i| {
+                let (s, c) = (i as f32 * std::f32::consts::TAU / 6.).sin_cos();
+                centre + (x * c + UP * s) * radius
+            })
+        };
+        let mut prev = ring(shoulder, 0.056);
+        for (p, r, colour) in [
+            (tip - z * 0.88 - UP * 0.06, 0.040, ZINC),
+            (tip - z * 0.64, 0.034, ZINC),
+            (tip - z * 0.62, 0.051, CAST),
+            (tip - z * 0.40, 0.051, CAST),
+        ] {
+            let next = ring(p, r);
+            for i in 0..6 {
+                let j = (i + 1) % 6;
+                b.quad(key, prev[i], prev[j], next[j], next[i], Some(colour));
+            }
+            prev = next;
+        }
+
+        // Die-cast shell with tapered driver compartment, bevel and gasket.
+        let outline = |h: f32, scale: f32| {
+            [
+                (-0.092, -0.48),
+                (-0.165, -0.26),
+                (-0.165, 0.2),
+                (-0.12, 0.27),
+                (0.12, 0.27),
+                (0.165, 0.2),
+                (0.165, -0.26),
+                (0.092, -0.48),
+            ]
+            .map(|(u, v)| tip + x * (u * scale) + UP * h + z * (v * scale))
+        };
+        let bottom = outline(-0.064, 0.94);
+        let lip = outline(-0.045, 1.);
+        let lid = outline(0.020, 1.);
+        let back = outline(0.078, 0.78);
+        for (a, d, tint) in [(bottom, lip, GASKET), (lip, lid, CAST), (lid, back, ZINC)] {
+            for i in 0..8 {
+                let j = (i + 1) % 8;
+                b.quad(key, a[i], a[j], d[j], d[i], Some(tint));
+            }
+        }
+        b.fan(key, &back, Some(ZINC), UP);
+        // A recessed optical tray with two sealed modules and a narrow rib.
+        let lens = |u: f32, v: f32| tip + x * u - UP * 0.056 + z * v;
+        let tray = [
+            lens(-0.122, -0.2),
+            lens(-0.122, 0.2),
+            lens(0.122, 0.2),
+            lens(0.122, -0.2),
+        ];
+        for k in 0..4 {
+            let i = k * 2;
+            b.quad(
+                key,
+                bottom[i + 1],
+                tray[k],
+                tray[(k + 1) % 4],
+                bottom[(i + 2) % 8],
+                Some(CAST),
+            );
+            b.tri_flat(key, bottom[i], tray[k], bottom[i + 1], Some(CAST));
+        }
+        for (a, d, tint) in [
+            (-0.2, -0.01, OPTIC),
+            (-0.01, 0.01, GASKET),
+            (0.01, 0.2, OPTIC),
+        ] {
+            b.quad(
+                key,
+                lens(-0.122, a),
+                lens(0.122, a),
+                lens(0.122, d),
+                lens(-0.122, d),
+                Some(tint),
+            );
+        }
+    }
 }
 
 /// A solid of revolution about a vertical axis through `at`: `profile` is
@@ -664,20 +831,69 @@ fn railing_run(
     placed
 }
 
+/// Per approach, pack six 3-bit lane masks into two instance channels and
+/// their count into the third. Slot zero is the driver's leftmost lane.
+fn guide_lanes(network: &Network, road: &crate::network::Road, at_start: bool) -> Option<[f32; 3]> {
+    use crate::{network::LaneUse, spec::Movement};
+    let node = if at_start {
+        road.from_node
+    } else {
+        road.to_node
+    };
+    let junction = network.junction(node)?;
+    if junction.ports.len() < 3 || junction.roundabout {
+        return None;
+    }
+    let mut masks = [0u32; 6];
+    let mut count = 0;
+    for lane in road.lane_ids.iter().filter_map(|id| network.lane(id)) {
+        if lane.to_node != node || matches!(lane.use_kind, LaneUse::Bike | LaneUse::Shoulder) {
+            continue;
+        }
+        let mask = masks.get_mut(lane.index as usize)?;
+        for movement in &lane.allowed {
+            *mask |= match movement {
+                Movement::Left => 1,
+                Movement::Straight => 2,
+                Movement::Right => 4,
+                Movement::UTurn => 0,
+            };
+        }
+        count += 1;
+    }
+    if !(2..=6).contains(&count) || masks[..count].contains(&0) {
+        return None;
+    }
+    let pack = |i: usize| masks[i] | masks[i + 1] << 3 | masks[i + 2] << 6;
+    Some([pack(0), pack(3), count as u32].map(|n| 1. - n as f32 / 1024.))
+}
+
 /// A blue guide sign on two posts, facing along the street.
 fn guide_sign(builder: &mut MeshBuilder, key: &str) {
     declare(builder);
+    // Put the broadest section of each pole behind the face at z = +0.03.
     for post in [-1.4_f32, 1.4] {
         bar(
             builder,
             key,
-            Vec3::new(post, 0.0, 0.0),
-            Vec3::new(post, 3.4, 0.0),
+            Vec3::new(post, 0.0, -0.035),
+            Vec3::new(post, 3.4, -0.035),
             0.055,
             0.045,
             5,
         );
     }
+    // A backing panel connects the two posts to the reflective face.
+    box_at(
+        builder,
+        key,
+        Vec2::new(0., 0.01),
+        2.9,
+        3.11,
+        1.01,
+        0.028,
+        0.,
+    );
     builder.quad(
         key,
         Vec3::new(-1.55, 2.4, 0.03),
@@ -694,11 +910,21 @@ fn crossing_sign(builder: &mut MeshBuilder, key: &str) {
     bar(
         builder,
         key,
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, 2.4, 0.0),
+        Vec3::new(0.0, 0.0, -0.035),
+        Vec3::new(0.0, 2.4, -0.035),
         0.05,
         0.04,
         5,
+    );
+    box_at(
+        builder,
+        key,
+        Vec2::new(0., 0.01),
+        2.2,
+        0.85,
+        0.61,
+        0.028,
+        0.,
     );
     builder.quad(
         key,
@@ -770,19 +996,8 @@ fn roundabout_glyph(builder: &mut MeshBuilder, key: &str) {
     }
 }
 
-/// An overhead gantry: the blue directional boards a Chinese arterial hangs
-/// across the carriageway on a steel truss before every signalised junction.
-///
-/// It is one of the strongest "this is a Chinese arterial" signals in a street
-/// photograph, which is why it earns two prototypes: the truss in galvanised
-/// steel and the sign boards in the same blue as the post-mounted guide signs.
-/// They are placed at the same transform, so together they read as one
-/// structure while keeping one material per instance key.
-///
-/// Authored at the arterial's true geometry (kerb face at 15.5 m from the
-/// centre, posts 1 m up the footway at ±16.5 m), with the truss at 6.6–7.45 m
-/// — above the 5.5 m clearance any road vehicle needs, low enough that the
-/// boards at 5.15–6.45 m read against the skyline rather than against the road.
+/// The steel truss and lane board share a transform. Scale only across
+/// the road to place each post 0.9 m behind its widened kerb.
 fn gantry_steel(builder: &mut MeshBuilder, key: &str) {
     declare(builder);
     let span = 16.5_f32;
@@ -821,36 +1036,45 @@ fn gantry_steel(builder: &mut MeshBuilder, key: &str) {
         );
         x += 33.0 / 14.0;
     }
-    // The boards' backs: plain aluminium to the reverse direction, so the
-    // gantry reads from both approaches instead of vanishing edge-on. One
-    // board over each direction's motor lanes, whose centres sit at ±6.5 m.
-    for centre in [-6.5_f32, 6.5] {
-        builder.quad(
+    // Only the arriving carriageway gets a lane diagram. Its own truss
+    // hangers carry the aluminium back and the painted face.
+    let centre = 6.5;
+    for x in [centre - 1.2, centre + 1.2] {
+        bar(
+            builder,
             key,
-            Vec3::new(centre - 1.75, 5.15, -0.02),
-            Vec3::new(centre + 1.75, 5.15, -0.02),
-            Vec3::new(centre + 1.75, 6.45, -0.02),
-            Vec3::new(centre - 1.75, 6.45, -0.02),
-            None,
+            Vec3::new(x, 5.6, -0.08),
+            Vec3::new(x, 6.65, -0.08),
+            0.06,
+            0.06,
+            5,
         );
     }
+    box_at(
+        builder,
+        key,
+        Vec2::new(centre, 0.),
+        5.8,
+        3.50,
+        1.30,
+        0.05,
+        0.,
+    );
 }
 
 /// The gantry's facing boards, in guide-sign blue. Same transform as
-/// [`gantry_steel`]; see that prototype for the structure. The boards hang
-/// over the two motor carriageways, centred at ±6.5 m.
+/// [`gantry_steel`]; see that prototype for the structure.
 fn gantry_boards(builder: &mut MeshBuilder, key: &str) {
     declare(builder);
-    for centre in [-6.5_f32, 6.5] {
-        builder.quad(
-            key,
-            Vec3::new(centre - 1.7, 5.15, 0.03),
-            Vec3::new(centre + 1.7, 5.15, 0.03),
-            Vec3::new(centre + 1.7, 6.45, 0.03),
-            Vec3::new(centre - 1.7, 6.45, 0.03),
-            None,
-        );
-    }
+    let centre = 6.5;
+    builder.quad(
+        key,
+        Vec3::new(centre - 1.7, 5.15, 0.03),
+        Vec3::new(centre + 1.7, 5.15, 0.03),
+        Vec3::new(centre + 1.7, 6.45, 0.03),
+        Vec3::new(centre - 1.7, 6.45, 0.03),
+        None,
+    );
 }
 
 /// A bus shelter: platform, canopy, two posts and an ad panel.
@@ -901,18 +1125,25 @@ fn bus_shelter(builder: &mut MeshBuilder, key: &str) {
 /// back from the kerb by the width of the lamp's lanterns.
 fn deco_lamps(
     road: &crate::network::Road,
+    decks: &[&crate::network::Road],
     path: &Path,
     kerb: f32,
     builder: &mut MeshBuilder,
     output: &mut FurnitureOutput,
 ) {
     let length = path.length();
+    let promenade = crate::trees::garden::wide_strip(road);
     let mut station = DECO_LAMP_FIRST_M;
     while station < length - 12.0 {
         let along = path.tangent_at(station);
         for side in [-1.0_f32, 1.0] {
-            let offset = side * (kerb + 0.75);
-            let point = path.offset_at(station, road.kerbside(station, offset), 0.0);
+            let offset = side * (kerb + if promenade { 1.05 } else { 0.75 });
+            let mut point = path.mitred_at(station, road.kerbside(station, offset));
+            point.y += level::KERB;
+            let scale = if promenade { 1.47 } else { 1. };
+            if !clears_decks(decks.iter().copied(), point, 5.75*scale, scale) {
+                continue;
+            }
             for key in [
                 "furniture/lamp.deco",
                 "furniture/lamp.globe",
@@ -922,10 +1153,10 @@ fn deco_lamps(
                     key,
                     Instance::new(
                         point.x,
-                        level::KERB,
+                        point.y,
                         point.z,
                         yaw_along_x(along),
-                        1.0,
+                        scale,
                         [1.0, 1.0, 1.0],
                     ),
                 );
@@ -1001,8 +1232,15 @@ pub fn build_prototypes(builder: &mut MeshBuilder, fleet: u64) {
     build_street_prototypes(builder, Some(fleet))
 }
 pub(crate) fn build_street_prototypes(builder: &mut MeshBuilder, fleet: Option<u64>) {
-    street_lamp(builder, "furniture/lamp");
-    median_lamp(builder, "furniture/lamp.double");
+    let axis = Vec2::new(0., 1.);
+    KERB_LAMP.build(builder, "furniture/lamp", Vec3::default(), axis, false);
+    MEDIAN_LAMP.build(
+        builder,
+        "furniture/lamp.double",
+        Vec3::default(),
+        axis,
+        false,
+    );
     deco_lamp(builder);
     utility_pole(builder, "furniture/pole");
     bollard(builder, "furniture/bollard");
@@ -1090,6 +1328,7 @@ pub(crate) fn place_distribution(
     // endpoint makes that class of mistake unrepresentable rather than merely
     // unlikely.
     let mut previous_pole: Option<PoleTop> = None;
+    let decks: Vec<_> = network.roads.iter().filter(|r| r.layer > 0).collect();
 
     for road in &network.roads {
         if road.layer != 0 || road.is_motorway() {
@@ -1124,16 +1363,27 @@ pub(crate) fn place_distribution(
             // A divided road is lit from its median, and its footways by the
             // ornamental lamps; an undivided one from its kerbs.
             let divided = road.section.median_metres >= MEDIAN_LAMP_MIN_M;
-            if divided {
+            let promenade = crate::trees::garden::wide_strip(road);
+            if divided && !promenade {
+                let bed = crate::street::Carriageway::for_road(road, &network.spec);
                 let mut station = MEDIAN_LAMP_FIRST_M;
                 while station < length - 12.0 {
-                    let point = path.offset_at(station, 0.0, 0.0);
+                    let point = bed.point(station, 0., level::MEDIAN);
                     let across = path.tangent_at(station).left_normal();
+                    station += MEDIAN_LAMP_EVERY_M;
+                    if !clears_decks(
+                        decks.iter().copied(),
+                        point,
+                        MEDIAN_LAMP.height,
+                        MEDIAN_LAMP.reach,
+                    ) {
+                        continue;
+                    }
                     builder.add_instance(
                         "furniture/lamp.double",
                         Instance::new(
                             point.x,
-                            crate::street::level::MEDIAN,
+                            point.y,
                             point.z,
                             yaw_along_z(across),
                             1.0,
@@ -1141,11 +1391,10 @@ pub(crate) fn place_distribution(
                         ),
                     );
                     output.lamps += 1;
-                    station += MEDIAN_LAMP_EVERY_M;
                 }
             }
             if divided || road.class == ModernRoadClass::Collector {
-                deco_lamps(road, &path, kerb, builder, &mut output);
+                deco_lamps(road, &decks, &path, kerb, builder, &mut output);
             }
             let mut lamp_side = 1.0_f32;
             let mut station = if divided || road.class == ModernRoadClass::Collector {
@@ -1155,16 +1404,26 @@ pub(crate) fn place_distribution(
             };
             while station < length - 16.0 {
                 let offset = lamp_side * (kerb + 0.55);
-                let point = path.offset_at(station, road.kerbside(station, offset), 0.0);
+                let point = path.offset_at(station, road.kerbside(station, offset), level::KERB);
                 // The bracket reaches *over the carriageway*, so the prototype's
                 // local `+Z` axis is pointed back at the road.  The prototype is
                 // at true metres, so the scale is 1.
                 let toward_road = path.tangent_at(station).left_normal() * -lamp_side;
+                lamp_side = -lamp_side;
+                station += HIGH_LAMP_EVERY_M;
+                if !clears_decks(
+                    decks.iter().copied(),
+                    point,
+                    KERB_LAMP.height,
+                    KERB_LAMP.reach,
+                ) {
+                    continue;
+                }
                 builder.add_instance(
                     "furniture/lamp",
                     Instance::new(
                         point.x,
-                        level::KERB,
+                        point.y,
                         point.z,
                         yaw_along_z(toward_road),
                         1.0,
@@ -1172,8 +1431,6 @@ pub(crate) fn place_distribution(
                     ),
                 );
                 output.lamps += 1;
-                lamp_side = -lamp_side;
-                station += HIGH_LAMP_EVERY_M;
             }
 
             // One pole line, on the right-hand kerb as the road is travelled.
@@ -1244,22 +1501,14 @@ pub(crate) fn place_distribution(
                 previous_pole = Some(top);
                 pole_station += POLE_EVERY_M;
             }
-            // Pedestrian railings on an arterial's sidewalk, and the median
-            // guardrail that goes with them.
-            //
-            // The median rail is the same three-metre segment at a different
-            // height and tint, which is exactly what it is on a real road: a
-            // pedestrian railing and a median barrier are the same welded steel
-            // section.  It matters because a planted median with nothing on it
-            // reads as a strip of grass, and a median with a barrier on it reads
-            // as a divided carriageway — which is what stops a crossing driver
-            // from trying to cross six lanes.
-            if road.class == ModernRoadClass::Arterial {
+            // On landscaped boulevards the raised planted strips separate
+            // both the opposing lanes and the pedestrian walk.
+            if road.class == ModernRoadClass::Arterial && !promenade {
                 for side in [-1.0_f32, 1.0] {
                     output.railings += railing_run(builder, road, side * (kerb + 0.35), 7., false);
                 }
             }
-            if section.has_median() {
+            if section.has_median() && !promenade {
                 // The kerb is the outer limit, not the centre of a post.
                 let offset = (section.median_metres * 0.5 - 0.12).max(0.);
                 output.railings += railing_run(builder, road, offset, 5., true);
@@ -1274,56 +1523,84 @@ pub(crate) fn place_distribution(
                 }
                 let base = if at_start { 0.0 } else { length };
                 let toward = if at_start { 1.0_f32 } else { -1.0 };
-                // The gantry goes in first, 34 m upstream of the junction —
-                // past the 27 m guide signs, inside the 58 m approach taper,
-                // where a driver has already chosen a lane. Arterials only:
-                // collector junctions carry post-mounted signs, and the
-                // prototype's span is authored for the arterial cross-section.
-                if road.class == ModernRoadClass::Arterial && length > 78.0 {
-                    let station = (base + toward * 34.0).clamp(8.0, length - 8.0);
-                    let point = path.offset_at(station, 0.0, 0.0);
-                    // The boards face the approaching driver, like the guide
-                    // signs: local `+Z` along the opposing tangent.
-                    let yaw = yaw_along_z(-path.tangent_at(base) * toward);
-                    for key in ["furniture/gantry.steel", "furniture/gantry.board"] {
-                        builder.add_instance(
-                            key,
-                            Instance::new(point.x, level::KERB, point.z, yaw, 1.0, [1.0, 1.0, 1.0]),
-                        );
+                let masks = guide_lanes(network, road, at_start);
+                // The local +Z face points upstream. +X lies over the arriving
+                // carriageway, right of a driver looking towards the junction.
+                let side = -toward;
+                let mut overhead = false;
+                if let Some(tint) = masks
+                    && road.class == ModernRoadClass::Arterial
+                    && length > 78.
+                    && section.sidewalk_metres >= 1.4
+                {
+                    let station = base + toward * 34.;
+                    let left = road.kerbside(station, -road.half_width() - 0.9);
+                    let right = road.kerbside(station, road.half_width() + 0.9);
+                    let span = (right - left) * 0.5;
+                    let point = path.offset_at(station, (right + left) * 0.5, level::KERB);
+                    let yaw = yaw_along_z(path.tangent_at(station) * toward);
+                    if clears_decks(decks.iter().copied(), point, 7.45, span) {
+                        for (key, data) in [
+                            ("furniture/gantry.steel", [1.; 3]),
+                            ("furniture/gantry.board", tint),
+                        ] {
+                            let mut ins = Instance::new(point.x, point.y, point.z, yaw, 1., data);
+                            ins.scale_x = span / 16.5;
+                            builder.add_instance(key, ins);
+                        }
+                        overhead = true;
+                        output.signs += 2;
                     }
-                    output.signs += 2;
                 }
-                for side in [-1.0_f32, 1.0] {
-                    let at = (base + toward * 27.0 + rng.unit() * 7.0).clamp(2.0, length - 2.0);
-                    let guide = path.offset_at(at, road.kerbside(at, side * (kerb + 0.55)), 0.0);
-                    let facing = -path.tangent_at(base) * toward;
-                    // The sign board is authored in the prototype's XY plane, so
-                    // its local `+Z` faces the driver.
-                    builder.add_instance(
-                        "furniture/sign.guide",
-                        Instance::new(
-                            guide.x,
-                            level::KERB,
-                            guide.z,
-                            yaw_along_z(facing),
-                            1.0,
-                            [1.0, 1.0, 1.0],
-                        ),
+                // Place both supports on the pavement, beyond the flared kerb.
+                if let Some(tint) = masks
+                    && !overhead
+                    && length >= 50.
+                    && section.sidewalk_metres >= 3.5
+                {
+                    let at = base + toward * (27. + rng.unit() * 7.);
+                    let guide = path.offset_at(
+                        at,
+                        road.kerbside(at, side * (road.half_width() + 1.75)),
+                        level::KERB,
                     );
-                    output.signs += 1;
-                    if rng.chance(0.72) {
-                        let at = (base + toward * 10.5).clamp(2.0, length - 2.0);
-                        let crossing =
-                            path.offset_at(at, road.kerbside(at, side * (kerb + 0.55)), 0.0);
+                    if clears_decks(decks.iter().copied(), guide, 3.4, 1.55) {
+                        builder.add_instance(
+                            "furniture/sign.guide",
+                            Instance::new(
+                                guide.x,
+                                guide.y,
+                                guide.z,
+                                yaw_along_z(path.tangent_at(at) * toward),
+                                1.,
+                                tint,
+                            ),
+                        );
+                        output.signs += 1;
+                    }
+                }
+                let walk = if at_start {
+                    road.walk_start
+                } else {
+                    road.walk_end
+                };
+                if walk && road.has_sidewalk() {
+                    let at = base + toward * 10.5;
+                    let crossing = path.offset_at(
+                        at,
+                        road.kerbside(at, side * (road.half_width() + 0.55)),
+                        level::KERB,
+                    );
+                    if clears_decks(decks.iter().copied(), crossing, 2.5, 0.42) {
                         builder.add_instance(
                             "furniture/sign.crossing",
                             Instance::new(
                                 crossing.x,
-                                level::KERB,
+                                crossing.y,
                                 crossing.z,
-                                yaw_along_z(facing),
-                                1.0,
-                                [1.0, 1.0, 1.0],
+                                yaw_along_z(path.tangent_at(at) * toward),
+                                1.,
+                                [1.; 3],
                             ),
                         );
                         output.signs += 1;
@@ -1398,10 +1675,57 @@ pub(crate) fn place_distribution(
     // Junction bollards, on the walk ring, skipped at road mouths.
     for junction in &network.junctions {
         junction_bollards(junction, network, builder, &mut rng, &mut output);
+        for (point, direction) in roundabout_lamps(junction) {
+            let base = Vec3::from_plan(point, level::KERB);
+            if !clears_decks(decks.iter().copied(), base, KERB_LAMP.height, KERB_LAMP.reach) {
+                continue;
+            }
+            builder.add_instance("furniture/lamp", Instance::new(
+                point.x, base.y, point.y, yaw_along_z(direction), 1., [1.;3],
+            ));
+            output.lamps += 1;
+        }
     }
     output.spans = spans;
     output.signs += roundabout_signs(network, builder);
     output
+}
+
+/// Along the kerb returns, clear of the entries. The same sites reserve
+/// space between the crowns in the planting pass. The optical head points
+/// back over the circulating lane even on a flared approach.
+pub(crate) fn roundabout_lamps(junction: &Junction) -> Vec<(Vec2, Vec2)> {
+    use crate::math::{distance_to_polyline, point_in_ring};
+    let mut lights = Vec::new();
+    if !junction.roundabout {
+        return lights;
+    }
+    for corner in &junction.corners {
+        let kerb = Path::flat(corner.kerb.clone());
+        let length = kerb.length();
+        if length < 10. {
+            continue;
+        }
+        let count = (length / 24.).ceil() as usize;
+        for i in 0..count {
+            let s = length * (i as f32 + 0.5) / count as f32;
+            let edge = kerb.plan_at(s);
+            let across = kerb.tangent_at(s).left_normal();
+            for d in [0.76, -0.76] {
+                let p = edge + across*d;
+                if point_in_ring(p, &junction.ring)
+                    || !point_in_ring(p, &junction.walk_ring)
+                    || distance_to_polyline(p, &junction.ring) < 0.5
+                    || distance_to_polyline(p, &corner.walk) < 1.35
+                    || lights.iter().any(|&(other,_)| p.distance(other) < 8.) {
+                    continue;
+                }
+                lights.push((p, (edge-p).normalize()));
+                break;
+            }
+        }
+    }
+    lights
 }
 
 /// GB 5768.2's 环岛行驶 sign on a roundabout's central island, one facing
@@ -1780,6 +2104,144 @@ mod tests {
     }
 
     #[test]
+    fn approaching_drivers_see_their_own_lane_signs_beyond_the_kerb() {
+        let (city, mut net) = city();
+        let mut road = net
+            .roads
+            .iter()
+            .find(|road| road.layer == 0 && guide_lanes(&net, road, false).is_some())
+            .expect("multi-lane approach")
+            .clone();
+        let tint = guide_lanes(&net, &road, false).unwrap();
+        for lane in road.lane_ids.iter().filter_map(|id| net.lane(id)) {
+            if lane.direction < 0
+                || matches!(
+                    lane.use_kind,
+                    crate::network::LaneUse::Bike | crate::network::LaneUse::Shoulder
+                )
+            {
+                continue;
+            }
+            let bits = ((1. - tint[lane.index as usize / 3]) * 1024.) as u32;
+            let mask = (bits >> (lane.index % 3 * 3)) & 7;
+            use crate::spec::Movement::*;
+            for (movement, bit) in [(Left, 1), (Straight, 2), (Right, 4)] {
+                assert_eq!(mask & bit != 0, lane.allowed.contains(&movement));
+            }
+        }
+        road.crossing_start = false;
+        road.crossing_end = true;
+        road.walk_end = true;
+        road.section.sidewalk_metres = 4.;
+        road.carriageway = Path::new(vec![Vec3::new(0., 0., 0.), Vec3::new(120., 0., 0.)]);
+        for overhead in [false, true] {
+            road.class = if overhead {
+                ModernRoadClass::Arterial
+            } else {
+                ModernRoadClass::Collector
+            };
+            net.roads = vec![road.clone()];
+            let mut b = MeshBuilder::new();
+            build_street_prototypes(&mut b, None);
+            place(&net, &mut b, city.seed);
+            let scene = b.build();
+            let one = |key: &str| {
+                let group = scene.instances.iter().find(|g| g.key == key).unwrap();
+                assert_eq!(group.instances.len(), 1, "{key}");
+                &group.instances[0]
+            };
+            let cross = one("furniture/sign.crossing");
+            assert!(cross.rotation_y.sin() < -0.999);
+            assert!((cross.x - 109.5).abs() < 0.001);
+            let kerb = |x| road.kerbside(x, road.half_width());
+            assert!((cross.z - kerb(cross.x) - 0.55).abs() < 0.001);
+            let sign = one(if overhead {
+                "furniture/gantry.board"
+            } else {
+                "furniture/sign.guide"
+            });
+            assert!(sign.rotation_y.sin() < -0.999);
+            assert_eq!([sign.tint_r, sign.tint_g, sign.tint_b], tint);
+            if overhead {
+                let posts = one("furniture/gantry.steel");
+                let reach = posts.scale_x * 16.5;
+                assert!((posts.z + reach - kerb(posts.x) - 0.9).abs() < 0.001);
+                assert!(
+                    (posts.z - reach - road.kerbside(posts.x, -road.half_width()) + 0.9).abs()
+                        < 0.001
+                );
+            } else {
+                assert!(sign.z - 1.55 > kerb(sign.x));
+                assert!(sign.z + 1.55 < kerb(sign.x) + 4.);
+            }
+        }
+    }
+
+    #[test]
+    fn a_lamp_must_clear_the_whole_arm_under_a_crossing_deck() {
+        let (_, net) = city();
+        let mut deck = net.roads[0].clone();
+        deck.carriageway = Path::new(vec![Vec3::new(0., 10., 0.), Vec3::new(50., 10., 0.)]);
+        deck.deck_thickness = 1.25;
+        deck.bridge = false;
+        let test = |z, height| clears_decks([&deck], Vec3::new(20., 0., z), height, 2.4);
+        assert!(test(0., 5.5));
+        assert!(!test(0., 9.));
+        assert!(!test(deck.half_width() + 1., 9.));
+        assert!(test(deck.half_width() + 3., 9.));
+    }
+
+    #[test]
+    fn road_lamp_optics_face_the_lanes_and_share_the_column_mesh() {
+        for (double, deck, reach, height) in [
+            (false, false, 2.4, 9.),
+            (true, false, 2.8, 12.),
+            (false, true, 1.8, 6.5),
+            (true, true, 4.5, 11.),
+        ] {
+            let mut b = MeshBuilder::new();
+            let base = Vec3::new(185., 8., -37.);
+            let axis = Vec2::new(0.6, -0.8);
+            RoadLamp {
+                double,
+                reach,
+                height,
+            }
+            .build(&mut b, "lamp", base, axis, deck);
+            let scene = b.build();
+            assert_eq!(scene.meshes.len(), 1);
+            let m = &scene.meshes[0];
+            assert!(m.cast_shadow && m.receive_shadow);
+            assert!(m.indices.len() / 3 <= 400);
+            let colors = m.colors.as_ref().unwrap();
+            let mut modules = [0; 2];
+            let mut ground = f32::INFINITY;
+            let pos = |i: usize| {
+                let p = &m.positions[i * 3..];
+                Vec3::new(p[0], p[1], p[2]) - base
+            };
+            for t in m.indices.as_chunks::<3>().0 {
+                let [a, b, c] = t.map(|i| pos(i as usize));
+                let n = (b - a).cross(c - a);
+                assert!(n.is_finite() && n.length() > 1.0e-7);
+                let i = t[0] as usize;
+                let normal = &m.normals[i * 3..];
+                assert!(n.dot(Vec3::new(normal[0], normal[1], normal[2])) > 0.);
+                ground = ground.min(a.y.min(b.y).min(c.y));
+                if colors[i * 4] > 200 {
+                    assert!(n.normalized_or_up().y < -0.999);
+                    let off = a.dot(Vec3::from_plan(axis, 0.));
+                    assert!((off.abs() - reach).abs() < 0.21);
+                    assert!((a.y - height + 0.056).abs() < 0.001);
+                    modules[usize::from(off < 0.)] += 1;
+                }
+            }
+            assert_eq!(ground, 0.);
+            assert_eq!(modules, if double { [4, 4] } else { [4, 0] });
+        }
+    }
+
+    #[test]
     fn prototypes_are_bound_so_one_transform_list_places_a_whole_object() {
         let mut builder = MeshBuilder::new();
         build_prototypes(&mut builder, 1);
@@ -1847,6 +2309,37 @@ mod tests {
             .find(|group| group.material == "furniture/lamp")
             .expect("no lamp geometry");
         assert_eq!(lamp.instance_of.as_deref(), Some("furniture/lamp"));
+    }
+
+    #[test]
+    fn garden_boulevard_has_paired_lanterns_and_unobstructed_planting() {
+        let (city,mut network)=city();
+        let mut road=network.roads.iter().find(|r|r.layer==0
+            && r.class==ModernRoadClass::Arterial).unwrap().clone();
+        road.section.median_metres=7.8;
+        road.section.width_metres=road.section.derived_width();
+        road.carriageway=Path::flat(vec![Vec2::new(0.,0.),Vec2::new(132.,0.)]);
+        road.widen=Default::default();
+        let kerb=road.half_width();
+        network.roads=vec![road];
+        network.junctions.clear();
+        let mut builder=MeshBuilder::new();
+        build_street_prototypes(&mut builder,None);
+        let output=place_distribution(&network,&mut builder,city.seed,true);
+        assert_eq!(output.railings,0);
+        let scene=builder.build();
+        let list=|key:&str| {
+            &scene.instances.iter().find(|group|group.key==key).unwrap().instances
+        };
+        assert!(list("furniture/lamp.double").is_empty());
+        let lights=list("furniture/lamp.globe");
+        assert!(lights.len()>=6);
+        assert_eq!(list("furniture/lantern").len(),lights.len());
+        for pair in lights.chunks_exact(2) {
+            assert!(pair[0].z < -kerb && pair[1].z>kerb);
+            assert!((pair[0].x-pair[1].x).abs()<0.001);
+            assert!(pair[0].scale_y>1.3);
+        }
     }
 
     #[test]

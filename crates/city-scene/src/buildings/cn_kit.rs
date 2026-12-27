@@ -330,11 +330,56 @@ pub(super) fn edge_out(a: Vec2, b: Vec2, centre: Vec2) -> Vec2 {
     }
 }
 
+/// A dark circular intake with a narrow central brace. Wind it outwards
+/// even when a wall's texture runs in the opposite direction.
+pub(super) fn fan_grille(builder: &mut MeshBuilder, at: Vec2, y: f32, out: Vec2, radius: f32) {
+    let along = out.left_normal();
+    let point = |i: usize| {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 10.).sin_cos();
+        Vec3::from_plan(at + along * (radius * c), y + radius * s)
+    };
+    for i in 1..9 {
+        builder.tri_flat("trim.dark", point(0), point(i + 1), point(i), None);
+    }
+    let p = at + out * 0.006;
+    face(
+        builder,
+        "metal.ac",
+        [
+            Vec3::from_plan(p - along * radius, y - 0.011),
+            Vec3::from_plan(p + along * radius, y - 0.011),
+            Vec3::from_plan(p + along * radius, y + 0.011),
+            Vec3::from_plan(p - along * radius, y + 0.011),
+        ],
+        Vec3::from_plan(out, 0.),
+        None,
+        None,
+    );
+}
+
 /// A split-unit condenser on a bracket, hung on the wall at `u`.
 pub(super) fn hung_condenser(map: &WallMap, u: f32, y: f32, builder: &mut MeshBuilder) {
     let at = map.point(u) + map.out * 0.22;
     let angle = map.along.y.atan2(map.along.x);
     box_at(builder, "metal.ac", at, y + 0.27, 0.80, 0.54, 0.30, angle);
+    // The mounting tray bridges the air gap and seats on the wall.
+    box_at(
+        builder,
+        "trim.dark",
+        map.point(u) + map.out * 0.19,
+        y - 0.022,
+        0.76,
+        0.044,
+        0.38,
+        angle,
+    );
+    fan_grille(
+        builder,
+        at + map.out * 0.158 + map.along * 0.09,
+        y + 0.27,
+        map.out,
+        0.215,
+    );
 }
 
 /// The shop storey (底商): the shopfront run of [`crate::facades::cn_shopfront`]

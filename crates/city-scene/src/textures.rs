@@ -216,7 +216,7 @@ pub fn paving_texture(size: usize) -> BakedTexture {
             let (x, y) = (v, u);
             // One tile is 4 m, so a 0.5 m paver is an eighth of the texture.
             let row = y / paver_h;
-            let stagger = if row.is_multiple_of(2) { 0 } else { paver_w };
+            let stagger = if row.is_multiple_of(2) { 0 } else { paver_w / 2 };
             let column = (x + stagger) / paver_w;
             let local_x = (x + stagger) % paver_w;
             let local_y = y % paver_h;
@@ -400,9 +400,9 @@ pub fn hedge_texture(size: usize) -> BakedTexture {
 /// packed over their leaves, a few gaps of foliage showing.
 pub fn flower_texture(size: usize, colour: &str) -> BakedTexture {
     let (petal, deep): ([f32; 3], [f32; 3]) = match colour {
-        "red" => ([214.0, 34.0, 38.0], [140.0, 14.0, 22.0]),
-        "pink" => ([224.0, 82.0, 168.0], [150.0, 30.0, 100.0]),
-        _ => ([246.0, 176.0, 28.0], [214.0, 98.0, 12.0]),
+        "red" => ([236.0, 23.0, 48.0], [127.0, 6.0, 22.0]),
+        "pink" => ([236.0, 39.0, 128.0], [153.0, 9.0, 66.0]),
+        _ => ([252.0, 213.0, 26.0], [213.0, 108.0, 8.0]),
     };
     let mut rgba = vec![0_u8; size * size * 4];
     let cells = 22.0;
@@ -413,26 +413,34 @@ pub fn flower_texture(size: usize, colour: &str) -> BakedTexture {
                 y as f32 / size as f32 * cells,
             );
             let (cu, cv) = (u.floor(), v.floor());
-            let (mut near, mut id) = (9.0_f32, 0.0_f32);
+            let (mut near, mut id, mut offset) = (9.0_f32, 0.0_f32, (0.0_f32, 0.0_f32));
             for dy in -1..=1 {
                 for dx in -1..=1 {
                     let (gx, gy) = (cu as i32 + dx, cv as i32 + dy);
                     let wrap = |g: i32| g.rem_euclid(cells as i32);
                     let jx = hash(0xf10a, wrap(gx), wrap(gy));
                     let jy = hash(0xf10b, wrap(gx), wrap(gy));
-                    let d = ((gx as f32 + jx - u).powi(2) + (gy as f32 + jy - v).powi(2)).sqrt();
+                    let q = (gx as f32 + jx - u, gy as f32 + jy - v);
+                    let d = q.0*q.0 + q.1*q.1;
                     if d < near {
                         near = d;
                         id = hash(0xf10c, wrap(gx), wrap(gy));
+                        offset = q;
                     }
                 }
             }
-            // A head where the nearest centre is close and the cell flowers.
-            let head = id > 0.12 && near < 0.30 + 0.12 * id;
+            // A full bedding display covers most of the ground. Lobed
+            // corollas leave narrow gaps of foliage in the mip chain.
+            let near = near.sqrt();
+            let petals = if colour == "yellow" { 10. } else { 5. };
+            let lobes = (petals * offset.1.atan2(offset.0) + id*36.).sin();
+            let radius = 0.511 + 0.148*id + 0.057*lobes;
+            let head = id > 0.047 && near < radius;
             let leaf = hash(0xf10d, x as i32, y as i32);
             let (r, g, b) = if head {
-                let shade = 1.0 - near / 0.45;
-                let t = (0.35 + 0.65 * shade).clamp(0.0, 1.0);
+                let line = near / radius;
+                let t = (0.64 + 0.27*id + 0.108*lobes - 0.23*line.powi(4)
+                    - 0.69*(1.0 - 4.5*line).max(0.0) + (leaf-0.5)*0.16).clamp(0.0, 1.0);
                 (
                     deep[0] + (petal[0] - deep[0]) * t,
                     deep[1] + (petal[1] - deep[1]) * t,
@@ -1048,6 +1056,14 @@ mod tests {
             assert!(texture.has_normal_source, "{}", texture.name);
             assert_eq!(texture.rgba.len(), texture.width * texture.height * 4);
         }
+    }
+
+    #[test]
+    fn alternate_courses_offset_the_joint_by_half_a_slab(){
+        let tile=paving_texture(256);
+        let value=|u:usize,v:usize|tile.rgba[(v*tile.width+u)*4];
+        assert!(value(8,0)<value(8,16));
+        assert!(value(24,0)>value(24,16));
     }
 
     #[test]

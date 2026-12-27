@@ -1303,6 +1303,7 @@ pub fn office_elevation(seed: u32, skin: OfficeSkin, cladding: [f32; 3]) -> Elev
 #[derive(Debug, Default)]
 pub struct FacadeTable {
     pub(crate) rows: Vec<Elevation>,
+    configured_rows: usize,
     designs: HashMap<u64, Design>,
     ids: HashMap<u64, [u8; 3]>,
     offices: HashMap<u64, u8>,
@@ -1318,7 +1319,10 @@ impl FacadeTable {
             self.rows.push(elevation);
             (self.rows.len() - 1) as u8
         } else {
-            (salt % MAX_ROWS as u64) as u8
+            // Authored rows may use a completely different bay spacing and
+            // floor plan. Reuse a procedural row when one is available.
+            let start = if self.configured_rows < MAX_ROWS { self.configured_rows } else { 0 };
+            (start + salt as usize % (MAX_ROWS - start)) as u8
         }
     }
 
@@ -1360,6 +1364,66 @@ impl FacadeTable {
         self.designs.insert(key, design.clone());
         self.ids.insert(key, ids);
         (design, ids)
+    }
+
+    /// Register authored elevations before procedural ones. Once the alpha
+    /// channel is full, an unmatched design must draw its own glazing.
+    pub(crate) fn configured(
+        &mut self,
+        r: &urban::BuildingRecipe,
+        skin: OfficeSkin,
+    ) -> (Elevation, Option<u8>) {
+        let mut e = office_elevation(0, skin, r.cladding);
+        let (w, h) = (r.bay_metres, r.storey_metres);
+        e.storey_m = h;
+        e.width = w;
+        e.tint = r.tint;
+        e.weather = r.weather;
+        let margin = if skin == OfficeSkin::Ribbon {
+            0.14
+        } else {
+            r.pier_fraction.map_or((w * 0.103).min(0.58), |f| w * f * 0.5)
+        };
+        let panes = ((w - 2. * margin) / 1.22).round().clamp(1., 8.) as u8;
+        for (i, span) in e.spans.iter_mut().enumerate() {
+            match &mut span.part {
+                Part::Curtain { module } => {
+                    *module = w / (w / 1.5).round().max(1.);
+                    span.x1 = w;
+                }
+                Part::Window {
+                    sill,
+                    head,
+                    panes: count,
+                    ..
+                } => {
+                    span.x0 = margin;
+                    span.x1 = w - margin;
+                    *sill = if skin == OfficeSkin::Ribbon { 1. } else { 0.76 };
+                    *head = h - 0.44;
+                    if r.pier_fraction.is_some() {
+                        *sill = 0.28 * h;
+                        *head = 0.86 * h;
+                    }
+                    *count = panes;
+                }
+                _ if i == 0 => span.x1 = margin,
+                _ => {
+                    span.x0 = w - margin;
+                    span.x1 = w;
+                }
+            }
+        }
+        let idx = self.rows.iter().position(|row| *row == e).map(|i| i as u8)
+            .or_else(|| {
+                if self.rows.len() == MAX_ROWS {
+                    return None;
+                }
+                let row = self.add(e.clone(), 0);
+                self.configured_rows = self.rows.len();
+                Some(row)
+            });
+        (e, idx)
     }
 
     /// The row of one commercial elevation.

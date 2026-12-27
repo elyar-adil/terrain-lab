@@ -384,9 +384,9 @@ pub(crate) fn building_shell(
         );
         podium_deck(&outward, &podium_ring, podium_top, builder);
         builder.ground_uv("roof", &podium_ring, podium_top, None);
-        parapet(&podium_ring, podium_top, 0.55, builder);
+        parapet(&outward, podium_top, 0.55, builder);
         // Podium roofs are working roofs: plant and a greening patch, not a lid.
-        roofscape::podium_deck_props(building, &podium_ring, podium_top, builder);
+        roofscape::podium_deck_props(building, &outward, &shaft_ring, podium_top, builder);
 
         // The shaft starts on the deck and ends a whole number of storeys below
         // the plan top, leaving the crown stages out of the shaft's count.
@@ -514,7 +514,7 @@ pub(crate) fn building_shell(
         0.55 + jitter_value * 0.2
     };
     parapet(&cap_ring, shaft_top, parapet_height, builder);
-    if area > 90.0 {
+    if area > 90.0 && !pitched && (!tower || residential) {
         roofscape::roofscape(building, residential, &cap_ring, shaft_top, builder);
     }
 
