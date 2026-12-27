@@ -7,7 +7,11 @@ pub(super) fn locate(city: &ModernCity, v: &mut View, focus: [f32; 2], mode: usi
     let mut best = f32::INFINITY;
     for road in &city.hd_roads {
         let section = road.cross_section();
-        if road.bridge || road.layer != 0 || road.oneway || section.sidewalk_metres < 1.0 {
+        if road.bridge
+            || road.layer != 0
+            || road.oneway
+            || (mode == 0 && section.sidewalk_metres < 1.0)
+        {
             continue;
         }
         let Some(a) = road.centreline.first() else {
@@ -47,16 +51,10 @@ pub(super) fn locate(city: &ModernCity, v: &mut View, focus: [f32; 2], mode: usi
             dist += d;
         }
     }
-    let Some((x, z, u, w, road, section)) = nearest else {
+    let Some((x, z, u, w, _, section)) = nearest else {
         return false;
     };
-    let lane = road
-        .lanes
-        .iter()
-        .filter(|l| l.direction == 1 && l.width_metres >= 2.6)
-        .map(|l| l.offset_metres.abs())
-        .min_by(f32::total_cmp)
-        .unwrap_or(2.);
+    let lane = section.lane_offset(1, 0);
     let (offset, height, pitch) = match mode {
         0 => (
             city_scene::network::kerb_half(&section) + section.sidewalk_metres * 0.75,
@@ -190,6 +188,9 @@ mod tests {
     use super::*;
     fn view() -> View {
         View {
+            lens: Default::default(),
+            environment: Default::default(),
+            render_scale: 0.,
             eye: [0., 1.8, 0.],
             target: [32., 2., 0.],
             sun: [0.2, 1., 0.1],

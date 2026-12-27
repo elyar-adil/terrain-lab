@@ -1,0 +1,72 @@
+{
+  "map": "maps/kuitun.json",
+  "treeSurvey": "maps/kuitun-trees.json",
+  "seed": 284735,
+  "radiusKm": 5.5,
+  "density": 0.51,
+  "fillMissing": true,
+  "traffic": {
+    "warmupSeconds": 105, "signalOffset": 35,
+    "demand": [{"centre":[1.542,49.683],"radius":250,"weight":10}],
+    "taxiShare": 0.19, "taxiPaint": [[255,204,8],[5,177,101]], "platePrefix":"新D"
+  },
+  "climate": {"temperatureC": 8.1, "moisture": 0.22, "elevationM": 520, "snow": 0.03, "coastKm": 1800},
+  "view": {
+    "eye": [-103.35226,1.97,24.55594], "target": [-36.32907,0.3311,35.92278],
+    "sun": [-0.31,0.86,0.49], "width": 1280, "height": 720, "fov": 52.22, "radius": 405,
+    "lens":{"k1":-0.046888,"rollDegrees":-0.46},
+    "exposure":0.24,"environment":{"cloudCover":0.13,"visibilityMetres":22500}
+  },
+  "streetRules":[
+    {"ids":[315109281,315109284],"section":{"lanes":3,"laneWidth":3.45,"median":7.6,"inner":0.4,"sidewalk":6.5},
+      "line":[[-123,13.1],[-106,16.9],[-89,21.5],[-72,26.9],[-55,33.0],[-40,38.9]]},
+    {"ids":[315109284,486951201],"section":{"lanes":3,"laneWidth":3.45,"median":8.1,"inner":0.4,"sidewalk":6.5},
+      "line":[[42,43.4],[58,38.4],[74,35.8],[90,34.5],[110,34.2],[126,35.2]]},
+    {"name":"北京东路","section":{"lanes":3,"laneWidth":3.5,"median":0.65,"inner":0.24,"sidewalk":6.0}},
+    {"name":"北京西路","section":{"lanes":3,"laneWidth":3.4,"median":0.65,"inner":0.28,"sidewalk":5.6}},
+    {"name":"团结南街","section":{"lanes":3,"laneWidth":3.45,"median":2.6,"inner":0.36,"sidewalk":6.0}},
+    {"name":"G30","section":{"lanes":2,"laneWidth":3.75,"median":3.5,"inner":0.75,"shoulder":2.5,"sidewalk":0}},
+    {"name":"G3014","section":{"lanes":2,"laneWidth":3.75,"median":3,"inner":0.75,"shoulder":2.5,"sidewalk":0}}
+  ],
+  "openSpaces":[[[-134,-87],[146,-63],[137,19],[52,18],[-53,6],[-133,-4]]],
+  "landmarks":[
+    {"id":9000000000001,"kind":"office","centre":[219,-24],"size":[47,34.8],"yaw":4.8,"floors":25,"height":100.0,"recipe":"blueCurtain","source":"drive 450,454,458,460,466,488,496 · roof corners · air 2460 融昌大厦"},
+    {"id":9000000000002,"kind":"mall","centre":[231,-17],"size":[102,67],"yaw":4.8,"floors":5,"height":24,"chamfer":8,"recipe":"retailHall","source":"drive 480,488,496,498 · air 110 · podium"},
+    {"id":9000000000003,"kind":"office","centre":[168,122],"size":[34,32.5],"yaw":4.8,"floors":25,"height":100.0,"recipe":"stoneHotel","source":"drive 450,454,458,460,466 · window grid · air 2520 云通中金广场"},
+    {"id":9000000000004,"kind":"mall","centre":[212,102],"size":[127,70],"yaw":4.8,"floors":5,"height":24.5,"chamfer":5,"recipe":"storefront","source":"air 109,110 · drive 466,498"},
+    {"id":9000000000005,"kind":"mall","centre":[84,117],"size":[102,78],"yaw":-3,"floors":5,"height":23,"chamfer":15,"recipe":"retailHall","source":"air 123,125 · drive 466,470 · curved retail frontage"},
+    {"id":9000000000006,"kind":"housing","centre":[158,188],"size":[28,50],"yaw":5,"floors":31,"height":96,"recipe":"sandFlats","source":"drive 466,470 · east tower"},
+    {"id":9000000000007,"kind":"housing","centre":[269,108],"size":[22,42],"yaw":5,"floors":29,"height":94,"recipe":"lightFlats","source":"drive 460,466,496,498"},
+    {"id":9000000000008,"kind":"housing","centre":[224,-95],"size":[36,34],"yaw":6,"floors":29,"height":91,"recipe":"lightFlats","source":"drive 460,480,488"},
+    {"id":9000000000009,"kind":"mall","centre":[-84,97],"size":[94,62],"yaw":10,"floors":3,"height":15.5,"chamfer":7,"recipe":"storefront","source":"air 123,125 · drive 454"},
+    {"id":9000000000010,"kind":"office","centre":[-161,66],"size":[35,40],"yaw":4.8,"floors":10,"height":38,"chamfer":6,"recipe":"banded","source":"air 110,123 · drive 454"},
+    {"id":9000000000011,"kind":"mall","centre":[353,-38],"size":[120,68],"yaw":4.8,"floors":5,"height":27,"recipe":"ribbedMall","source":"友好时尚购物中心 · OSM POI 4794371610 · drive 14820–14990 west corner and sign · air 1800 south facade · depth estimated"}
+  ],
+  "recipes": {
+    "ribbedMall":{"skin":"grid","retail":true,"entranceEdge":2,"storeyMetres":5.4,"bayMetres":7.8,"cladding":[0.87,0.81,0.72],"tint":[0.20,0.23,0.26],"weather":0.11,"canopyMetres":3.1,"forecourtMetres":31,"ribbedFraction":0.47,"posterCount":4,"screenMetres":12.6,"lettering":"新疆友好集团奎屯友好时尚购物中心"},
+    "blueCurtain":{"skin":"curtain","screenMetres":6.5,"lettering":"融昌 大厦","finDepth":0.16,"storeyMetres":4.0,"bayMetres":1.21,"cladding":[0.51,0.56,0.61],"tint":[0.17,0.42,0.63],"weather":0.065},
+    "stoneHotel":{"skin":"grid","screenMetres":5.8,"pierFraction":0.38,"storeyMetres":4.0,"bayMetres":5.45,"cladding":[0.86,0.74,0.61],"tint":[0.15,0.18,0.21],"weather":0.16},
+    "retailHall":{"skin":"grid","storeyMetres":4.8,"bayMetres":8.8,"cladding":[0.77,0.77,0.76],"tint":[0.28,0.39,0.4],"weather":0.11,"canopyMetres":3.5},
+    "storefront":{"skin":"grid","storeyMetres":4.9,"bayMetres":7.5,"cladding":[0.61,0.55,0.45],"tint":[0.24,0.22,0.23],"weather":0.2,"canopyMetres":3.4},
+    "lightFlats":{"skin":"grid","storeyMetres":3.1,"bayMetres":3.4,"cladding":[0.87,0.86,0.83],"tint":[0.37,0.39,0.44],"weather":0.14},
+    "sandFlats":{"skin":"grid","storeyMetres":3.1,"bayMetres":3.6,"cladding":[0.8,0.64,0.46],"tint":[0.32,0.31,0.3],"weather":0.17},
+    "banded":{"skin":"ribbon","storeyMetres":3.8,"bayMetres":3.1,"cladding":[0.74,0.76,0.78],"tint":[0.22,0.34,0.4],"weather":0.23},
+    "publicHall": {
+      "skin": "grid", "storeyMetres": 5.8, "bayMetres": 5.4,
+      "cladding": [0.74,0.73,0.71], "tint": [0.49,0.62,0.57],
+      "weather": 0.13, "canopyMetres": 3.8
+    },
+    "workshop": {
+      "skin": "ribbon", "storeyMetres": 5.2, "bayMetres": 6.0,
+      "cladding": [0.51,0.52,0.5], "tint": [0.48,0.55,0.61],
+      "weather": 0.46, "canopyMetres": 1.35
+    }
+  },
+  "rules": [
+    {"kinds":["mall","office"],"use":"commercial","levels":[3,5]},
+    {"kinds":["train_station","civic","terminal"], "use":"civic", "levels":[2,2], "recipe":"publicHall"},
+    {"kinds":["industrial","warehouse"], "use":"industrial","levels":[1,2], "recipe":"workshop"},
+    {"kinds":["house"], "use":"residential","levels":[1,2]},
+    {"kinds":[], "use":"residential","levels":[3,6]}
+  ]
+}

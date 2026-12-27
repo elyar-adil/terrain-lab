@@ -1,0 +1,16 @@
+{
+  "name":"Kuitun · Beijing Road · 439–499 s",
+  "origin":[4.63358775,-0.27074012,-4.08399401],
+  "basis":[[-0.80775656,0.04004552,0.58815448],[-0.02042632,-0.99899227,0.03996512],[0.5891622,0.02026826,0.80776054]],
+  "bearing":3.72, "metresPerUnit":31.7, "anchor":[-232.28,1.97,10.80],
+  "mountHeight":1.97, "lookAhead":68,
+  "view":{"sun":[-0.31,0.86,0.49],"radius":405,"exposure":0.24,
+          "environment":{"cloudCover":0.13,"visibilityMetres":22500}},
+  "exclude":[[[0,631],[242,631],[242,686],[0,686]]],
+  "annotations":[
+    {"frame":13500,"landmarks":[{"xyz":[195.5,106,-42.2],"pixel":[484,151],"fit":true}]},
+    {"frame":13740,"landmarks":[{"xyz":[195.5,106,-42.2],"pixel":[406,97],"fit":true}]},
+    {"frame":13800,"landmarks":[{"xyz":[195.5,106,-42.2],"pixel":[341,74]},{"xyz":[1.542,6.3,49.683],"pixel":[695,310]}]},
+    {"frame":13980,"landmarks":[{"xyz":[1.542,6.3,49.683],"pixel":[484,283],"fit":true}]}
+  ]
+}

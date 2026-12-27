@@ -57,10 +57,33 @@ pub(super) fn silk(q: V) -> V {
 }
 
 // Deposits vary over several slabs and gather in their joints.
-pub(super) fn paving(p: V) -> f32 {
-    let dirt = noise(p.x * 0.42, p.z * 0.42);
-    let patches = noise(p.x * 2.7, p.z * 2.7);
-    0.86 + 0.16 * dirt + 0.12 * patches - 0.19 * smooth((0.43 - dirt) * 4.) * patches
+pub(super) fn paving(p: V, uv: V, distance: f32) -> V {
+    let row = (uv.x * 4.).floor();
+    let col = uv.y * 2. + 0.5 * row.rem_euclid(2.);
+    let x = (uv.x * 4.).rem_euclid(1.);
+    let y = col.rem_euclid(1.);
+    let (u, v) = (x.min(1. - x) * 0.25, y.min(1. - y) * 0.5);
+    let detail = 1. - smooth((distance - 9.) / 48.);
+    let micro = 1. - smooth((distance - 3.) / 13.);
+    let grain = noise(p.x * 169., p.z * 169.) - 0.5;
+    let pit = noise(p.x * 47., p.z * 47.);
+    let soil = noise(p.x * 0.42, p.z * 0.42) + 0.27 * noise(p.x * 2.7, p.z * 2.7) + 0.12 * pit;
+    let wet = 1. - smooth((soil + 0.12 * grain - 0.25) / 0.29);
+    let age = noise(p.x * 0.055, p.z * 0.055);
+    let batch = hash(row, col);
+    let corner = 1. - smooth(u.hypot(v) / 0.023);
+    let gap = 0.0025
+        + 0.0011 * batch
+        + 0.009 * corner * hash(row + 18., col + 18.)
+        + smooth((pit + 0.12 * grain - 0.62) / 0.23) * (0.001 + 0.008 * age);
+    let joint = (1. - smooth((u.min(v) - gap) * 380. + 0.5)) * detail;
+    let mut stone =
+        V::new(133., 136., 135.).lerp(V::new(166., 155., 140.), noise(p.x * 0.021, p.z * 0.021));
+    stone = stone * (1. + detail * (0.16 * (batch - 0.5) - if batch > 0.963 { 0.18 } else { 0. }));
+    stone = stone
+        * (0.91 + 0.105 * soil + 0.098 * (pit - 0.5) * detail + 0.24 * grain * micro - 0.055 * age);
+    stone.lerp(V::new(60., 52., 41.) * (0.75 + 0.53 * pit), joint * 0.81)
+        * (1. - 0.32 * wet * (0.51 + 0.49 * age))
 }
 
 pub(super) fn bark(p: V) -> V {

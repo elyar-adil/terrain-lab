@@ -1,8 +1,11 @@
 //! Two-pass CPU rasterizer. City coordinates and both depth buffers are metres.
+mod aggregate;
 mod bvh;
 mod facade;
 mod lighting;
-mod signs;
+mod weather;
+use weather::{Cover, Sky, StreetLights};
+pub(crate) mod signs;
 mod street;
 use super::View;
 use city_scene::facades::cn_grammar::Elevation;
@@ -136,7 +139,8 @@ pub(crate) fn texture_key(mat: &str) -> String {
         format!("vegetation/leaf/{}", mat.split('/').nth(1).unwrap_or(""))
     } else {
         match mat {
-            "asphalt" | "asphalt.cycle" | "asphalt.repair" => "ground/asphalt",
+            "tuft" => "vegetation/tuft",
+            "asphalt" | "asphalt.cycle" | "asphalt.repair" | "asphalt.pavement" => "ground/asphalt",
             "sidewalk" | "block.ground" | "parcel.paving" => "ground/paving",
             "tactile.guide" => "tactile/guide",
             "tactile.warn" => "tactile/warn",
@@ -149,6 +153,8 @@ pub(crate) fn texture_key(mat: &str) -> String {
     }
 }
 struct Pass<'a> {
+    sky: Sky,
+    cover: Cover,
     elevations: &'a [Elevation],
     textures: &'a [city_scene::BakedTexture],
     current: Option<&'a city_scene::BakedTexture>,
@@ -167,13 +173,19 @@ impl Pass<'_> {
             .chain(g.meshes.iter().filter(|m| m.material == "road.wear"))
         {
             let mat = m.material.as_str();
+            self.cover = Cover::material(mat);
+            if self.cover == Cover::Deciduous
+                && self.sky.env.season == crate::environment::Season::Winter
+            {
+                continue;
+            }
             let leaf = mat.ends_with("#leaf");
             let core = mat.ends_with("#mass");
             let texture_name = texture_key(mat);
             self.current = self.textures.iter().find(|t| t.name == texture_name);
-            if (leaf && self.current.is_none())
-                || mat.starts_with("car/far")
-                || mat == "tuft"
+            if mat == "car/contact"
+                || (leaf && self.current.is_none())
+                || (mat == "tuft" && self.current.is_none())
                 || (mat == "road.wear" && !self.cam.perspective)
                 || (!self.cam.perspective && !m.cast_shadow)
             {
@@ -190,6 +202,17 @@ impl Pass<'_> {
             for ins in instances {
                 // Far crowns and secondary rays use the opaque canopy core.
                 let origin = V::new(ins.x, ins.y, ins.z);
+                if mat.starts_with("car/") {
+                    let centre = if self.cam.perspective {
+                        self.cam.eye
+                    } else {
+                        self.cam.eye + self.cam.forward * 1500.
+                    };
+                    let dist = centre.distance(origin);
+                    if dist > 760. || mat.starts_with("car/far") != (dist > 68.) {
+                        continue;
+                    }
+                }
                 let close = if self.cam.perspective {
                     self.cam.eye.distance(origin) <= 190.
                 } else {
@@ -205,11 +228,12 @@ impl Pass<'_> {
                 let (s, c) = ins.rotation_y.sin_cos();
                 vertices.clear();
                 for (i, p) in m.positions.as_chunks::<3>().0.iter().enumerate() {
-                    let x = p[0] * ins.scale_x;
-                    let z = p[2] * ins.scale_z;
+                    let driver = mat == "car/driver";
+                    let x = p[0] * ins.scale_x + if driver { ins.tint_r } else { 0. };
+                    let z = p[2] * ins.scale_z - if driver { 0.37 } else { 0. };
                     let pos = V::new(
                         ins.x + x * c + z * s,
-                        ins.y + p[1] * ins.scale_y,
+                        ins.y + p[1] * ins.scale_y + if driver { ins.tint_g } else { 0. },
                         ins.z + z * c - x * s,
                     );
                     let uv = m
@@ -217,12 +241,19 @@ impl Pass<'_> {
                         .as_ref()
                         .map_or(V::default(), |u| V::new(u[2 * i], u[2 * i + 1], 0.));
                     let mut uv = uv;
+                    if mat == "tuft" {
+                        uv.y = 1. - uv.y;
+                    }
+                    if mat.starts_with("car/lens") || mat.starts_with("car/lamp.") {
+                        uv.z = p[0];
+                    }
                     if mat == "cnfacade" {
                         uv.z = m.colors.as_ref().map_or(0., |c| c[i * 4 + 3] as f32);
                     }
                     if matches!(
                         mat,
                         "furniture/sign.guide"
+                            | "furniture/gantry.board"
                             | "furniture/sign.crossing"
                             | "furniture/lantern"
                             | "furniture/lamp.deco"
@@ -261,10 +292,13 @@ impl Pass<'_> {
                     } else {
                         V::new(ins.tint_r, ins.tint_g, ins.tint_b)
                     };
-                    if (leaf || core) && m.colors.is_some() {
+                    if (leaf || core || mat == "tuft") && m.colors.is_some() {
                         tint = mul(tint, V::new(ins.tint_r, ins.tint_g, ins.tint_b));
                     }
-                    if let Some(scene) = rays.as_deref_mut().filter(|_| mat != "road.wear") {
+                    if let Some(scene) = rays
+                        .as_deref_mut()
+                        .filter(|_| !matches!(mat, "road.wear" | "tuft"))
+                    {
                         scene.add(t, mat, tint);
                     }
                     if !proxy_only {
@@ -298,7 +332,7 @@ impl Pass<'_> {
             self.triangle([out[0], out[k - 1], out[k]], mat, tint)
         }
     }
-    fn triangle(&mut self, t: [Vertex; 3], mat: &str, tint: V) {
+    fn triangle(&mut self, mut t: [Vertex; 3], mat: &str, tint: V) {
         let [a, b, c] = t.map(|v| self.cam.project(v.p));
         let x0 = a.x.min(b.x).min(c.x) as u32;
         let x1 = (a.x.max(b.x).max(c.x).ceil() as u32).min(self.cam.w);
@@ -320,6 +354,11 @@ impl Pass<'_> {
         }
         let mut normal = (t[1].p - t[0].p).cross(t[2].p - t[0].p).normalized_or_up();
         if normal.dot(self.cam.eye - t[0].p) < 0. {
+            if matches!(mat, "furniture/sign.guide" | "furniture/sign.crossing") {
+                for v in &mut t {
+                    v.uv.z = 0.;
+                }
+            }
             normal = -normal
         }
         let mut tangent = V::new(normal.z, 0., -normal.x);
@@ -403,20 +442,39 @@ impl Pass<'_> {
                         material(mat, p, normal, uv, tint)
                     };
                     let mut emission = match mat {
+                        "furniture/lamp.globe" => V::new(5.5, 3.8, 2.) * self.sky.lamps,
+                        "garden.spot" => V::new(3.6, 2.71, 1.88) * self.sky.lamps,
+                        "furniture/lamp" | "furniture/lamp.double" | "bridge.steel"
+                            if crate::environment::lights::is_optic(&rgb(tint * 255.).0) =>
+                        {
+                            V::new(12., 10., 7.6) * self.sky.lamps
+                        }
+                        "cnfacade" | "skyline" if glass => self.sky.window(p, normal, uv),
                         "signal.red" => V::new(4., 0.015, 0.008),
                         "signal.amber" => V::new(3., 1.3, 0.04),
                         "signal.green" => V::new(0.04, 2.5, 0.78),
                         m if m.starts_with("car/lens.red") || m.starts_with("car/lamp.rear") => {
-                            V::new(0.25, 0.005, 0.002)
+                            V::new(0.035, 0.001, 0.0004)
+                                + V::new(0.85, 0.012, 0.004) * self.sky.lamps
                         }
                         m if m.starts_with("car/lens") || m.starts_with("car/lamp.front") => {
-                            V::new(0.045, 0.052, 0.06)
+                            if uv.z > 0. {
+                                V::new(6., 6.3, 6.7) * self.sky.lamps
+                            } else {
+                                V::default()
+                            }
                         }
                         _ => V::default(),
                     };
                     if let Some(texture) = self.current.filter(|_| !mat.ends_with("#mass")) {
                         let (sample, alpha) = texel(texture, uv);
-                        if leaf {
+                        if mat == "tuft" {
+                            if alpha < 128 {
+                                continue;
+                            }
+                            color = mul(sample, reflectance(tint) / 255.);
+                            normal = (normal + UP * 1.5).normalized_or_up();
+                        } else if leaf {
                             let x = (uv.x - crop.x) * crop.z - 0.5;
                             let y = (uv.y - crop.y) * crop.z - 0.5;
                             // Break up circular card outlines into small sprays.
@@ -435,14 +493,10 @@ impl Pass<'_> {
                                     + 0.39
                                         * street::noise(p.x * 1.41 + p.y, p.z * 1.41 - p.y * 0.7));
                         } else if mat.starts_with("asphalt") {
-                            let detail = (1. - z / 32.).clamp(0., 1.);
-                            let grit = street::noise(p.x * 90., p.z * 90.) - 0.5;
-                            let slope = street::noise(p.x * 80. + 11., p.z * 80.) - 0.5;
-                            normal = (normal + V::new(grit, 0., slope) * (0.34 * detail))
-                                .normalized_or_up();
-                            color = (sample * 0.38 + V::new(46., 45., 43.))
-                                * street::asphalt(p)
-                                * (1. + detail * grit * 0.31);
+                            let incidence = normal.dot(self.cam.eye - p).abs() / z.max(NEAR);
+                            let pixel = z / (self.cam.scale * incidence.clamp(0.025, 1.));
+                            let stone = aggregate::sample(texture, p, pixel, &mut normal);
+                            color = (stone * 0.62 + V::new(37., 37., 38.)) * street::asphalt(p);
                             if mat == "asphalt.repair" {
                                 color = color * 1.28
                             }
@@ -464,11 +518,16 @@ impl Pass<'_> {
                             } else {
                                 color = sample;
                             }
+                        } else if mat.starts_with("flowers/") {
+                            color = sample * (0.85 + 0.26 * street::noise(p.x * 2.7, p.z * 2.7));
                         } else if mat.starts_with("sign/") {
                             if alpha < 128 {
                                 continue;
                             }
                             color = sign_ink(texture, uv);
+                            if mat == "sign/letters" {
+                                color = tint * 255.;
+                            }
                             emission = mul(color, color) * (0.12 / (255. * 255.));
                         } else if mat.starts_with("marking.") || mat.starts_with("tactile.") {
                             if alpha < 128 {
@@ -478,12 +537,12 @@ impl Pass<'_> {
                         } else {
                             color = color.lerp(sample, 0.8);
                             if matches!(mat, "sidewalk" | "parcel.paving" | "block.ground") {
-                                color = color * street::paving(p);
+                                color = street::paving(p, uv, p.distance(self.cam.eye));
                             }
                         }
                     }
                     let roughness = match mat {
-                        "asphalt" | "asphalt.cycle" | "asphalt.repair" => 0.68,
+                        "asphalt" | "asphalt.cycle" | "asphalt.repair" | "asphalt.pavement" => 0.68,
                         "roof" | "roof.tile" | "roof.terracotta" => 0.57,
                         "water" => 0.18,
                         m if m.starts_with("car/body") => 0.27,
@@ -493,7 +552,8 @@ impl Pass<'_> {
                         // large uninterrupted faces make an overly uniform
                         // fallback grey especially obvious in a street view.
                         "bridge.steel" => 0.30,
-                        "bridge.concrete" => 0.88,
+                        "bridge.concrete" | "viaduct.concrete" => 0.88,
+                        "solar.tubes" => 0.19,
                         "bridge.stone" => 0.76,
                         "sidewalk" | "parcel.paving" | "kerb" => 0.76,
                         "sign/board" | "sign/vert" => 0.52,
@@ -501,6 +561,7 @@ impl Pass<'_> {
                         _ => 1.,
                     };
                     image[idx] = Surface {
+                        cover: self.cover,
                         emission,
                         roughness,
                         leaf: mat.ends_with("#leaf"),
@@ -573,6 +634,7 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         "asphalt" | "asphalt.cycle" | "asphalt.repair" | "parcel.parking" => {
             V::new(68., 68., 70.) * (0.86 + 0.2 * noise + 0.10 * hash(p.x / 4., p.z / 4.))
         }
+        "marking.black" => V::new(49., 48., 44.),
         "marking.yellow" | "tactile.guide" | "tactile.warn" => V::new(224., 168., 60.),
         m if m.starts_with("marking.") => V::new(216., 213., 200.),
         "hinterland" => tint * 215. + V::new(16., 18., 14.) * (noise - 0.5),
@@ -583,7 +645,14 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         "sidewalk" | "parcel.paving" | "block.ground" => {
             V::new(154., 148., 137.) * (0.88 + hash(p.x * 2., p.z * 2.) * 0.18)
         }
-        "hedge" | "hedge.clipped" | "median.plant" => {
+        "garden.metal" => reflectance(tint) * (0.9 + 0.18 * noise),
+        "garden.stone" => {
+            let u = p.x * 0.74 + p.z * 0.52;
+            let vein = street::noise(u * 6., p.y * 11.5 + u * 2.8);
+            V::new(182., 172., 154.) * (0.87 + 0.22 * vein + 0.10 * noise)
+        }
+        "median.plant" => V::new(83., 116., 45.) * (0.79 + noise * 0.41),
+        "hedge" | "hedge.clipped" => {
             let u = p.x * 0.84 + p.z;
             let t = street::noise(u * 6., p.y * 8. + p.x) + hash(u * 51., p.y * 39. + p.x * 21.);
             V::new(69., 88., 37.) * (0.35 + 0.66 * t) * (0.55 + 0.55 * p.y.clamp(0., 1.))
@@ -617,6 +686,11 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         // Concrete parapets and piers carry broad, close-range faces.  Keep
         // the albedo restrained and add low-frequency form variation so they
         // read as cast concrete rather than a flat modelling colour.
+        "solar.tubes" => V::new(27., 46., 68.),
+        "viaduct.concrete" => {
+            let aggregate = street::noise(p.x * 1.7 + p.y * 0.31, p.z * 1.7);
+            reflectance(tint) * (0.69 + aggregate * 0.12)
+        }
         "bridge.concrete" => {
             let aggregate = street::noise(p.x * 1.7 + p.y * 0.31, p.z * 1.7)
                 + hash(p.x * 0.21, p.z * 0.21) * 0.35;
@@ -635,7 +709,7 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
             paint * (0.84 + 0.12 * noise) + V::new(8., 9., 10.)
         }
         "signal.red" | "signal.green" | "signal.amber" | "signal.off" => V::new(19., 25., 24.),
-        "furniture/sign.roundabout" | "furniture/gantry.board" => V::new(16., 77., 149.),
+        "furniture/sign.roundabout" => V::new(16., 77., 149.),
         "furniture/sign.glyph" => V::new(226., 223., 211.),
         "furniture/railing" => V::new(153., 159., 157.),
         "furniture/lantern" => street::silk(uv),
@@ -659,9 +733,24 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
             glass = true;
             V::new(61., 89., 107.)
         }
-        m if m.starts_with("car/body") => {
-            V::new(tint.x.sqrt(), tint.y.sqrt(), tint.z.sqrt()) * 216. + V::new(12., 12., 12.)
+        m if m.starts_with("car/body") || m.starts_with("car/far.body") => {
+            if tint.x >= 65536. {
+                let unpack = |v: f32| {
+                    let code = (v - 65536.).round();
+                    if uv.x > 0. || uv.y > 0. {
+                        (code / 256.).floor()
+                    } else if uv.y > -0.024 {
+                        233.
+                    } else {
+                        code % 256.
+                    }
+                };
+                V::new(unpack(tint.x), unpack(tint.y), unpack(tint.z)) * 0.86 + V::new(5., 5., 5.)
+            } else {
+                V::new(tint.x.sqrt(), tint.y.sqrt(), tint.z.sqrt()) * 216. + V::new(12., 12., 12.)
+            }
         }
+        "car/taxi" => V::new(235., 185., 43.),
         m if m.starts_with("car/plate") => signs::plate(uv, tint),
         m if m.starts_with("car/lens.red") || m.starts_with("car/lamp.rear") => {
             V::new(181., 26., 20.)
@@ -672,7 +761,9 @@ pub(crate) fn material(mat: &str, p: V, n: V, uv: V, tint: V) -> (V, bool) {
         }
         m if m.starts_with("car/rim") => tint * 163. + V::new(51., 52., 54.),
         m if m.starts_with("car/chrome") => V::new(181., 188., 191.),
-        "furniture/sign.guide" | "furniture/sign.crossing" => signs::road(mat, uv),
+        "furniture/sign.guide" | "furniture/sign.crossing" | "furniture/gantry.board" => {
+            signs::road(mat, uv, tint)
+        }
         m if m.starts_with("car/") || m == "wire" || m == "trim.dark" => V::new(37., 39., 42.),
         "roof.terracotta" | "roof.tile" => V::new(127., 67., 45.),
         "roof" => V::new(108., 103., 95.),
@@ -686,17 +777,22 @@ pub(crate) fn textures() -> &'static [city_scene::BakedTexture] {
     CACHE.get_or_init(|| {
         let mut textures = city_scene::leaf_cards::leaf_card_textures(256);
         textures.extend(city_scene::leaf_cards::plant_card_textures(128));
+        textures.push(city_scene::leaf_cards::tuft_texture(192));
+        for colour in ["pink", "red", "yellow"] {
+            textures.push(city_scene::textures::flower_texture(256, colour));
+        }
         let mut shop = city_scene::facades::cn_shopfront_texture(384);
         shop.tile_height_m = 1.; // Mesh V spans one storey, U stays in metres.
         textures.push(shop);
         textures.extend(signs::native_sign_textures());
+        textures.push(signs::letters());
         textures.extend([
             city_scene::textures::tactile_texture(128, false),
             city_scene::textures::tactile_texture(128, true),
             city_scene::textures::crosswalk_texture(256),
             city_scene::textures::dashed_line_texture(64, 3., 5.),
             city_scene::textures::dashed_line_texture(64, 6., 9.),
-            city_scene::textures::asphalt_texture(256),
+            aggregate::bake(),
             city_scene::textures::paving_texture(256),
         ]);
         textures.extend(city_scene::textures::ground_floor_textures(256));
@@ -723,7 +819,10 @@ pub(super) fn frame(
         size as f32 / (2.3 * v.radius),
         false,
     );
+    let sky = Sky::new(-sun.forward, v.environment);
     let mut pass = Pass {
+        sky,
+        cover: Cover::None,
         cam: sun,
         depth: vec![f32::INFINITY; (size * size) as usize],
         current: None,
@@ -731,7 +830,9 @@ pub(super) fn frame(
         elevations: &[],
         output: None,
     };
-    pass.draw(g, None);
+    if sky.solar != V::default() {
+        pass.draw(g, None);
+    }
     let shadow = Shadow {
         cam: pass.cam,
         z: pass.depth,
@@ -742,28 +843,31 @@ pub(super) fn frame(
         1
     };
     let (w, h) = (aa * v.width, aa * v.height);
-    let cam = Camera::new(
+    let t = (v.fov.to_radians() * 0.5).tan();
+    let mut cam = Camera::new(
         vec(v.eye),
         target,
         w,
         h,
-        h as f32 * 0.5 / (v.fov.to_radians() * 0.5).tan(),
+        h as f32 * 0.5 / (t * v.lens.overscan(t, w as f32 / h as f32)),
         true,
     );
+    cam.right = v.lens.right(cam.forward);
+    cam.up = cam.right.cross(cam.forward);
     // Align the haze gradient with the actual horizon, including tilted shots.
     let mut img = RgbImage::from_fn(w, h, |x, y| {
         let dir = (cam.forward * cam.scale
             + cam.up * (h as f32 * 0.5 - y as f32)
             + cam.right * (x as f32 - w as f32 * 0.5))
             .normalized_or_up();
-        rgb(lighting::display(
-            lighting::atmosphere(dir, -shadow.cam.forward) * v.exposure.exp2(),
-        ))
+        rgb(sky.display(dir, v.exposure.exp2()))
     });
     let textures = textures();
     let mut surfaces = vec![Surface::default(); (w * h) as usize];
     let mut scene = bvh::Scene::default();
     let mut pass = Pass {
+        sky,
+        cover: Cover::None,
         cam,
         depth: vec![f32::INFINITY; (w * h) as usize],
         current: None,
@@ -777,12 +881,15 @@ pub(super) fn frame(
     if !preview {
         scene.build();
     }
+    let lamps = (sky.lamps > 0.).then(|| StreetLights::gather(g, v.target));
     lighting::resolve(
         (!preview).then_some(&scene),
         &surfaces,
         &shadow,
         &mut img,
         v,
+        sky,
+        lamps.as_ref(),
     );
     drop(surfaces);
     // Opposing depth samples cancel a continuous slope while retaining contacts.
@@ -817,6 +924,7 @@ pub(super) fn frame(
             }
         }
     }
+    let img = v.lens.develop(img, t);
     if aa == 1 {
         img
     } else {
@@ -834,6 +942,8 @@ mod tests {
     use super::*;
     fn pass() -> Pass<'static> {
         Pass {
+            sky: Sky::new(UP, Default::default()),
+            cover: Cover::None,
             cam: Camera::new(V::default(), V::new(0., 0., -1.), 32, 32, 16., true),
             depth: vec![f32::INFINITY; 1024],
             current: None,
@@ -891,6 +1001,9 @@ mod tests {
     #[test]
     fn reject_degenerate_view() {
         let v = View {
+            lens: Default::default(),
+            environment: Default::default(),
+            render_scale: 0.,
             exposure: 0.,
             bounces: 2,
             samples: 1,

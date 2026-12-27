@@ -1,0 +1,1212 @@
+{
+  "notes": "奎屯北京路环岛。全部记录为视频估计，未作现场测量或激光扫描，不能视为实测。air_round_123.png 使用原视频帧 3690，drive_round_460.png 使用原视频帧 13800。像素是可见树冠的近似锚点，因遮挡和航拍视差不把它们解释为精确树干底点。环岛平面拟合残差约 0.3–1.5 m，行车交叉验证约 1–4 px，根位不确定度按 3–4 m 记录。树种均为形态代理，speciesConfirmed=false。环岛内逐树记录替换程序树，外围更远行道树保持程序生成。",
+  "areas": [
+    {
+      "id": "kuitun-beijing-roundabout",
+      "polygon": [
+        [
+          48.542,
+          49.683
+        ],
+        [
+          47.828,
+          57.844
+        ],
+        [
+          45.708,
+          65.758
+        ],
+        [
+          42.245,
+          73.183
+        ],
+        [
+          37.546,
+          79.894
+        ],
+        [
+          31.753,
+          85.687
+        ],
+        [
+          25.042,
+          90.386
+        ],
+        [
+          17.617,
+          93.849
+        ],
+        [
+          9.703,
+          95.969
+        ],
+        [
+          1.542,
+          96.683
+        ],
+        [
+          -6.619,
+          95.969
+        ],
+        [
+          -14.533,
+          93.849
+        ],
+        [
+          -21.958,
+          90.386
+        ],
+        [
+          -28.669,
+          85.687
+        ],
+        [
+          -34.462,
+          79.894
+        ],
+        [
+          -39.161,
+          73.183
+        ],
+        [
+          -42.624,
+          65.758
+        ],
+        [
+          -44.744,
+          57.844
+        ],
+        [
+          -45.458,
+          49.683
+        ],
+        [
+          -44.744,
+          41.522
+        ],
+        [
+          -42.624,
+          33.608
+        ],
+        [
+          -39.161,
+          26.183
+        ],
+        [
+          -34.462,
+          19.472
+        ],
+        [
+          -28.669,
+          13.679
+        ],
+        [
+          -21.958,
+          8.98
+        ],
+        [
+          -14.533,
+          5.517
+        ],
+        [
+          -6.619,
+          3.397
+        ],
+        [
+          1.542,
+          2.683
+        ],
+        [
+          9.703,
+          3.397
+        ],
+        [
+          17.617,
+          5.517
+        ],
+        [
+          25.042,
+          8.98
+        ],
+        [
+          31.753,
+          13.679
+        ],
+        [
+          37.546,
+          19.472
+        ],
+        [
+          42.245,
+          26.183
+        ],
+        [
+          45.708,
+          33.608
+        ],
+        [
+          47.828,
+          41.522
+        ]
+      ]
+    }
+  ],
+  "trees": [
+    {
+      "id": "roundabout-air-001",
+      "position": [
+        37.942,
+        49.683
+      ],
+      "heightM": 13.8,
+      "crownDiameterM": 7.4,
+      "species": "yang-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            332,
+            370
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            646,
+            351
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-002",
+      "position": [
+        37.682,
+        61.426
+      ],
+      "heightM": 12.2,
+      "crownDiameterM": 6.8,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            330,
+            340
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            704,
+            351
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-003",
+      "position": [
+        33.579,
+        72.959
+      ],
+      "heightM": 11.5,
+      "crownDiameterM": 6.2,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            358,
+            313
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            767,
+            351
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-004",
+      "position": [
+        22.937,
+        79.131
+      ],
+      "heightM": 10.6,
+      "crownDiameterM": 5.8,
+      "species": "bai-la",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            432,
+            294
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            819,
+            351
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-005",
+      "position": [
+        13.285,
+        85.823
+      ],
+      "heightM": 13.8,
+      "crownDiameterM": 7.4,
+      "species": "yang-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            490,
+            278
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            879,
+            351
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-006",
+      "position": [
+        1.542,
+        89.283
+      ],
+      "heightM": 12.2,
+      "crownDiameterM": 6.8,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            560,
+            267
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            935,
+            352
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-007",
+      "position": [
+        -9.706,
+        84.301
+      ],
+      "heightM": 11.5,
+      "crownDiameterM": 6.2,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            637,
+            268
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            948,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-008",
+      "position": [
+        -20.794,
+        80.426
+      ],
+      "heightM": 10.6,
+      "crownDiameterM": 5.8,
+      "species": "bai-la",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            712,
+            268
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            971,
+            354
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-009",
+      "position": [
+        -30.495,
+        72.959
+      ],
+      "heightM": 13.8,
+      "crownDiameterM": 7.4,
+      "species": "yang-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            790,
+            273
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            964,
+            356
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-010",
+      "position": [
+        -33.076,
+        60.931
+      ],
+      "heightM": 12.2,
+      "crownDiameterM": 6.8,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            844,
+            290
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            874,
+            358
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-011",
+      "position": [
+        -36.458,
+        49.683
+      ],
+      "heightM": 11.5,
+      "crownDiameterM": 6.2,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            908,
+            308
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            782,
+            360
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-012",
+      "position": [
+        -36.12,
+        37.446
+      ],
+      "heightM": 10.6,
+      "crownDiameterM": 5.8,
+      "species": "bai-la",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            961,
+            334
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            656,
+            361
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-013",
+      "position": [
+        -27.906,
+        28.288
+      ],
+      "heightM": 13.8,
+      "crownDiameterM": 7.4,
+      "species": "yang-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            948,
+            364
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            553,
+            360
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-014",
+      "position": [
+        -20.794,
+        18.94
+      ],
+      "heightM": 12.2,
+      "crownDiameterM": 6.8,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            942,
+            399
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            464,
+            360
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-015",
+      "position": [
+        -10.695,
+        12.021
+      ],
+      "heightM": 11.5,
+      "crownDiameterM": 6.2,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            893,
+            437
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            412,
+            359
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-016",
+      "position": [
+        1.542,
+        13.283
+      ],
+      "heightM": 10.6,
+      "crownDiameterM": 5.8,
+      "species": "bai-la",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            767,
+            449
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            433,
+            357
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-017",
+      "position": [
+        13.285,
+        13.543
+      ],
+      "heightM": 13.8,
+      "crownDiameterM": 7.4,
+      "species": "yang-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            644,
+            466
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            444,
+            355
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-018",
+      "position": [
+        24.818,
+        17.646
+      ],
+      "heightM": 12.2,
+      "crownDiameterM": 6.8,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            504,
+            466
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            475,
+            354
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-019",
+      "position": [
+        30.99,
+        28.288
+      ],
+      "heightM": 11.5,
+      "crownDiameterM": 6.2,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            418,
+            431
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            536,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-air-020",
+      "position": [
+        37.682,
+        37.94
+      ],
+      "heightM": 10.6,
+      "crownDiameterM": 5.8,
+      "species": "bai-la",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 4.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            340,
+            405
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            586,
+            352
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-001",
+      "position": [
+        12.434,
+        51.218
+      ],
+      "heightM": 4.8,
+      "crownDiameterM": 3.7,
+      "species": "gui-hua",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            550,
+            343
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            683,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-002",
+      "position": [
+        12.413,
+        58.183
+      ],
+      "heightM": 5.2,
+      "crownDiameterM": 3.4,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            537,
+            327
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            725,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-003",
+      "position": [
+        7.755,
+        65.077
+      ],
+      "heightM": 4.4,
+      "crownDiameterM": 3.1,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            560,
+            310
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            775,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-004",
+      "position": [
+        0.007,
+        60.575
+      ],
+      "heightM": 4.8,
+      "crownDiameterM": 3.7,
+      "species": "gui-hua",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            624,
+            313
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            764,
+            354
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-005",
+      "position": [
+        -6.958,
+        60.554
+      ],
+      "heightM": 5.2,
+      "crownDiameterM": 3.4,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            674,
+            308
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            781,
+            354
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-006",
+      "position": [
+        -13.852,
+        55.896
+      ],
+      "heightM": 4.4,
+      "crownDiameterM": 3.1,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            734,
+            312
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            765,
+            355
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-007",
+      "position": [
+        -9.35,
+        48.148
+      ],
+      "heightM": 4.8,
+      "crownDiameterM": 3.7,
+      "species": "gui-hua",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            726,
+            331
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            697,
+            355
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-008",
+      "position": [
+        -9.329,
+        41.183
+      ],
+      "heightM": 5.2,
+      "crownDiameterM": 3.4,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            749,
+            348
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            645,
+            356
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-009",
+      "position": [
+        -4.671,
+        34.289
+      ],
+      "heightM": 4.4,
+      "crownDiameterM": 3.1,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            737,
+            370
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            589,
+            356
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-010",
+      "position": [
+        3.077,
+        38.791
+      ],
+      "heightM": 4.8,
+      "crownDiameterM": 3.7,
+      "species": "gui-hua",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            657,
+            365
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            614,
+            355
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-011",
+      "position": [
+        10.042,
+        38.812
+      ],
+      "heightM": 5.2,
+      "crownDiameterM": 3.4,
+      "species": "yu-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            598,
+            372
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            608,
+            354
+          ],
+          "feature": "crown"
+        }
+      ]
+    },
+    {
+      "id": "roundabout-topiary-012",
+      "position": [
+        16.936,
+        43.47
+      ],
+      "heightM": 4.4,
+      "crownDiameterM": 3.1,
+      "species": "huai-shu",
+      "speciesConfirmed": false,
+      "source": "videoEstimate",
+      "positionUncertaintyM": 3.0,
+      "evidence": [
+        {
+          "video": "render-out/air_round_123.png",
+          "frame": 3690,
+          "pixel": [
+            528,
+            366
+          ],
+          "feature": "crown"
+        },
+        {
+          "video": "render-out/drive_round_460.png",
+          "frame": 13800,
+          "pixel": [
+            631,
+            353
+          ],
+          "feature": "crown"
+        }
+      ]
+    }
+  ]
+}

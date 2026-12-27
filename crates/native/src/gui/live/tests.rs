@@ -1,8 +1,40 @@
 use super::*;
-use khronos_egl as egl;
 
 #[test]
-#[ignore = "needs EGL and a generated district"]
+fn sensor_size_respects_minimum_resolution_and_explicit_scales() {
+    assert_eq!(sensor_size(1280, 720, 0.), [2560, 1440]);
+    assert_eq!(sensor_size(1920, 1080, 0.), [2560, 1440]);
+    assert_eq!(sensor_size(3840, 2160, 0.), [3840, 2160]);
+    assert_eq!(sensor_size(1280, 720, 1.), [1280, 720]);
+    assert_eq!(sensor_size(1280, 720, 1.5), [1920, 1080]);
+    assert_eq!(sensor_size(1919, 1079, 2.), [3838, 2158]);
+}
+
+#[test]
+fn pane_intervals_and_metric_headers_are_disjoint() {
+    use city_scene::facades::cn_grammar::{OfficeSkin, office_elevation};
+    let scene = NativeScene {
+        elevations: [OfficeSkin::Curtain, OfficeSkin::Grid, OfficeSkin::Ribbon]
+            .into_iter()
+            .map(|skin| office_elevation(39, skin, [0.33, 0.41, 0.42]))
+            .collect(),
+        ..Default::default()
+    };
+    let data = openings(&scene);
+    assert_eq!(data.len(), scene.elevations.len() * ROW_WIDTH);
+    for (e, row) in scene.elevations.iter().zip(data.chunks_exact(ROW_WIDTH)) {
+        let (panes, header) = row.split_at(1024);
+        assert_eq!(header[0][..3], [e.width, e.storey_m, e.weather]);
+        assert_eq!(header[1][..3], e.frame);
+        assert_eq!(header[2][..3], e.tint);
+        assert_eq!(header[3][..3], e.trim);
+        assert!(panes.iter().any(|p| p[1] > p[0] && p[3] > p[2]));
+    }
+}
+
+#[test]
+#[cfg(any(windows, target_os = "linux"))]
+#[ignore = "needs desktop GL and a generated district with traffic"]
 fn street_flythrough() {
     let dir = PathBuf::from(std::env::var("DISTRICT").unwrap());
     let path = dir.join("city.json");
@@ -17,91 +49,27 @@ fn street_flythrough() {
     if std::env::var_os("USE_VIEW").is_none() {
         camera::space_walker(&mut v, &scene.geometry);
     }
+    let (w, h) = (960, 600);
+    v.width = w;
+    v.height = h;
     assert!(
-        !scene
+        scene
             .geometry
             .instances
             .iter()
-            .any(|g| g.key.starts_with("car/"))
+            .any(|g| g.key.starts_with("car/body") && !g.instances.is_empty())
     );
-    let (w, h) = (960, 600);
-    unsafe {
-        let egl = egl::DynamicInstance::<egl::EGL1_4>::load_required().unwrap();
-        let d = egl.get_display(egl::DEFAULT_DISPLAY).unwrap();
-        egl.initialize(d).unwrap();
-        egl.bind_api(egl::OPENGL_API).unwrap();
-        let config = egl
-            .choose_first_config(
-                d,
-                &[
-                    egl::SURFACE_TYPE,
-                    egl::PBUFFER_BIT,
-                    egl::RENDERABLE_TYPE,
-                    egl::OPENGL_BIT,
-                    egl::RED_SIZE,
-                    8,
-                    egl::GREEN_SIZE,
-                    8,
-                    egl::BLUE_SIZE,
-                    8,
-                    egl::NONE,
-                ],
-            )
-            .unwrap()
-            .unwrap();
-        let surface = egl
-            .create_pbuffer_surface(d, config, &[egl::WIDTH, w, egl::HEIGHT, h, egl::NONE])
-            .unwrap();
-        let ctx = egl.create_context(d, config, None, &[egl::NONE]).unwrap();
-        egl.make_current(d, Some(surface), Some(surface), Some(ctx))
-            .unwrap();
-        let g = Gl::from_loader_function(|s| {
-            egl.get_proc_address(s)
-                .map_or(std::ptr::null(), |p| p as *const _)
-        });
-        eprintln!("{}", g.get_parameter_string(gl::RENDERER));
-        let mut renderer = Renderer::new(&g).unwrap();
-        let mut first = vec![];
-        let mut elapsed = 0.;
-        for i in 0..=6 {
-            let start = std::time::Instant::now();
-            renderer.paint(&g, &scene, v, [0, 0, w, h]).unwrap();
-            g.finish();
-            if i > 0 {
-                elapsed += start.elapsed().as_secs_f32();
-            }
-            assert_eq!(g.get_error(), gl::NO_ERROR);
-            if i == 0 || i == 6 {
-                let mut img = image::RgbImage::new(w as u32, h as u32);
-                g.read_pixels(
-                    0,
-                    0,
-                    w,
-                    h,
-                    gl::RGB,
-                    gl::UNSIGNED_BYTE,
-                    gl::PixelPackData::Slice(Some(img.as_mut())),
-                );
-                image::imageops::flip_vertical_in_place(&mut img);
-                assert!(img.as_raw().iter().any(|&x| x > 90));
-                img.save(dir.join(format!("live-{i}.png"))).unwrap();
-                if i == 0 {
-                    first = img.into_raw()
-                } else {
-                    assert_ne!(&first, img.as_raw())
-                }
-            }
-            camera::adjust(&mut v, egui::vec2(6., 0.), [0.3, 0., 0.]);
-        }
-        eprintln!("{} FPS", 6. / elapsed);
-        renderer.destroy(&g);
-        egl.make_current(d, None, None, None).unwrap();
-        egl.destroy_context(d, ctx).unwrap();
-        egl.destroy_surface(d, surface).unwrap();
-        egl.terminate(d).unwrap();
-    }
-    v.width = w as u32;
-    v.height = h as u32;
+    let (first, last, metrics) = capture::flythrough(&scene, &mut v, 6).unwrap();
+    eprintln!("{metrics}");
+    first.save(dir.join("live-0.png")).unwrap();
+    last.unwrap().save(dir.join("live-6.png")).unwrap();
+    assert!(metrics["lumaStdDev"].as_f64().unwrap() > 2., "flat frame");
+    assert!(
+        metrics["changedFraction"].as_f64().unwrap() > 0.01,
+        "stale frame"
+    );
+    assert!(metrics["fps"].as_f64().unwrap() > 0.);
+    assert!(metrics["p95Ms"].as_f64().unwrap() >= metrics["p50Ms"].as_f64().unwrap());
     fs::write(dir.join("street.json"), serde_json::to_vec(&v).unwrap()).unwrap();
     raster::frame(&scene.geometry, &scene.elevations, &v, true)
         .save(dir.join("cpu.png"))

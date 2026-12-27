@@ -6,7 +6,24 @@ use city_scene::{
 };
 use std::{collections::HashSet, fs, path::Path};
 use terrain_core::SimulationConfig;
-use urban::ModernCity;
+use urban::{BuildingFacade, ModernBuilding, ModernCity};
+
+// Keep the actual floor count and cladding family on every face of a distant
+// building. The blue channel encodes the relative glazed width for the GPU.
+fn elevation(b: &ModernBuilding) -> (f32, [f32; 3]) {
+    use BuildingFacade::*;
+    let (bay, warmth, glazing) = match b.facade {
+        CurtainWall => (2.8, 0.12, 0.96),
+        ConcreteGlass => (3.6, 0.22, 0.79),
+        StoneCivic => (3.8, 0.61, 0.46),
+        BrickResidential => (3.2, 0.95, 0.48),
+        PlasterResidential => (3.3, 0.69, 0.54),
+        MetalIndustrial => (5.4, 0.06, 0.26),
+    };
+    // The parcel keeps neighbouring towers related. Local identity breaks
+    // up the rhythms of blinds without varying paint at each corner.
+    (bay, [warmth, (b.parcel_id % 251) as f32 / 251., glazing])
+}
 
 pub fn surround(
     city: &ModernCity,
@@ -33,6 +50,7 @@ pub fn surround(
         if ring[0].distance(Vec2::new(x, z)) > 1800. {
             continue;
         }
+        let (module, finish) = elevation(b);
         for i in 0..ring.len() {
             let (a, end) = (ring[i], ring[(i + 1) % ring.len()]);
             let w = a.distance(end);
@@ -42,8 +60,8 @@ pub fn surround(
                 mesh.wall("wall.render", a, end, -2., height, None);
                 continue;
             }
-            let bays = (w / 3.35).round().max(1.);
-            let floors = (height / 3.15).round().max(1.);
+            let bays = (w / module).round().max(1.);
+            let floors = (b.floors as f32).clamp(1., (height / 2.4).floor().max(1.));
             let bottom = -2. * floors / height;
             mesh.quad_uv(
                 "skyline",
@@ -52,7 +70,7 @@ pub fn surround(
                 Vec3::from_plan(end, height),
                 Vec3::from_plan(a, height),
                 [(0., bottom), (bays, bottom), (bays, floors), (0., floors)],
-                None,
+                Some(finish),
             );
         }
         mesh.ground_uv("roof", &ring, b.height_metres, None);

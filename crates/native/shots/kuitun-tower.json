@@ -1,0 +1,26 @@
+{
+  "eye": [
+    152,
+    118,
+    61
+  ],
+  "target": [
+    218,
+    85,
+    -26
+  ],
+  "sun": [
+    -0.31,
+    0.86,
+    0.49
+  ],
+  "width": 1280,
+  "height": 720,
+  "fov": 47,
+  "radius": 320,
+  "exposure": 0.24,
+  "environment": {
+    "cloudCover": 0.13,
+    "visibilityMetres": 22500
+  }
+}

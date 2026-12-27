@@ -4751,6 +4751,8 @@ dependencies = [
  "bytemuck",
  "city-scene",
  "eframe",
+ "glutin",
+ "glutin-winit",
  "image",
  "infrastructure",
  "khronos-egl",
@@ -4759,6 +4761,7 @@ dependencies = [
  "serde_json",
  "terrain-core",
  "urban",
+ "winit",
 ]
 
 [[package]]
