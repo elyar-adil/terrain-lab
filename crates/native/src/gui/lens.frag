@@ -85,7 +85,18 @@ void main(){
         vec3 c2=textureLod(sensor,st+a-b,0.).rgb;
         vec3 c3=textureLod(sensor,st-a+b,0.).rgb;
         vec3 c4=textureLod(sensor,st-a-b,0.).rgb;
-        frag=vec4(sqrt(.25*(c1*c1+c2*c2+c3*c3+c4*c4)),1.);
+        vec3 centre=.25*(c1*c1+c2*c2+c3*c3+c4*c4);
+        // A small optical footprint covers neighbouring photosites.
+        // Integrate in linear light to keep highlights along leaf edges.
+        a*=2.85;
+        b*=2.85;
+        c1=textureLod(sensor,st+a+b,0.).rgb;
+        c2=textureLod(sensor,st+a-b,0.).rgb;
+        c3=textureLod(sensor,st-a+b,0.).rgb;
+        c4=textureLod(sensor,st-a-b,0.).rgb;
+        vec3 soft=.25*(c1*c1+c2*c2+c3*c3+c4*c4);
+        float falloff=1.-.11*dot(q,q);
+        frag=vec4(sqrt(mix(centre,soft,.33))*falloff,1.);
     }else{
         frag=vec4(filterEdge(st,px,textureLod(sensor,st,0.).rgb),1.);
     }

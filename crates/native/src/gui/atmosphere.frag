@@ -52,8 +52,8 @@ void main(){
     // Rayleigh path length and more neutral forward aerosol scattering.
     float aerosol=max(.74*cloudCover,smoothstep(.00013,.0015,extinction));
     float haze=exp(-pow(max(.0,d.y)*mix(10.8,4.9,aerosol),mix(1.92,1.,aerosol)));
-    vec3 zenith=vec3(.007,.189,2.57)*(.98+.38*mu*mu);
-    vec3 air=zenith+vec3(.002,.949,1.23)*exp(-d.y*3.2);
+    vec3 zenith=vec3(.022,.12,2.21)*(.98+.38*mu*mu);
+    vec3 air=zenith+vec3(.002,1.064,1.23)*exp(-d.y*4.45);
     float red=mix(.048,.21,smoothstep(.05,.7,aerosol));
     air=mix(air,vec3(red,.48,1.06),.74*aerosol);
     air=mix(air,vec3(.15,.19,.38),low);

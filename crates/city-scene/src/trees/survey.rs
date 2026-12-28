@@ -123,6 +123,12 @@ impl Sites {
         sites
     }
 
+    pub(super) fn clear(&self, p: Vec2, margin: f32) -> bool {
+        let pad = Vec2::new(margin, margin);
+        self.grid.query(p - pad, p + pad).into_iter()
+            .all(|i| self.obstacles[i as usize].clearance(p) >= margin)
+    }
+
     pub(super) fn resolve(
         &self,
         tree: &SurveyTree,

@@ -194,7 +194,7 @@ void main(){
     if(kind==79){
         if(tex.a<.33)discard;
         c=albedo;
-        emission+=c*c*(.14+.62*lampLevel(sun.y));
+        emission+=c*c*(.51+.62*lampLevel(sun.y));
     }
     if(kind==15){
         if(N.y>.75)c=roadPaint(p.xz,c,tile.x<=0.);
@@ -226,9 +226,11 @@ void main(){
             float seam=smoothstep(.025-pixel.y,.025+pixel.y,d.y*metres.y);
             float rail=smoothstep(.038-pixel.x,.038+pixel.x,d.x*metres.x);
             float backing=smoothstep(.82-pixel.y,.82+pixel.y,q.y*metres.y);
-            vec3 pane=sqrt(glass.rgb)*(.52+.09*strip+.045*module+.065*backing);
-            c=mix(vec3(.46,.52,.56),pane,rail)*(.82+.18*seam);
-            gloss=rail*seam;
+            vec3 pane=sqrt(glass.rgb)*(.64+.16*strip+.04*module+.045*backing);
+            c=mix(vec3(.46,.57,.62),pane,rail)*(.93+.07*seam);
+            // Narrow mullions converge to a continuous specular sheet.
+            // Avoid switching reflection modes for individual subpixels.
+            gloss=mix(rail*seam,1.,smoothstep(.045,.21,pixel.x));
             emission+=windowLight(N,gloss*backing,1.);
         }else if(opening.w>0.){
             vec2 aperture=smoothstep(-pixel,pixel,d*metres);
@@ -239,7 +241,7 @@ void main(){
             float blind=hash(vec2(unit*31.,round(opening.x*metres.x*.5)));
             vec2 pos=(q-lo)*metres;
             vec3 paneTint=mix(vec3(.124,.185,.211),sqrt(glass.rgb)*.43,glass.w);
-            vec3 pane=paneTint*(.65+.71*unit);
+            vec3 pane=paneTint*(.35+.69*unit);
             // Blinds are behind the frame. Derive the U direction from the
             // actual wall, including alternating mirrored facade modules.
             float mirror=mod(uv.x,2.)>1.?-1.:1.;
@@ -257,6 +259,15 @@ void main(){
                 vec2 wire=1.-smoothstep(vec2(.007)-pixel,vec2(.007)+pixel,grid);
                 pane=mix(pane,vec3(.46),max(wire.x,wire.y)*(1.-smoothstep(.014,.06,width)));
             }
+            // The upper reveal shades recessed glazing. A lit sill
+            // catches the sun below, with a runoff stain down the jambs.
+            float head=(hi.y-q.y)*metres.y;
+            float sill=(q.y-lo.y)*metres.y;
+            float lip=1.-smoothstep(.035,.09+pixel.y,abs(sill));
+            float reveal=smoothstep(.07-pixel.y,.4+pixel.y,head);
+            pane*=mix(.36,1.,reveal)*mix(.69,1.,smoothstep(.0,.22+pixel.x,d.x*metres.x));
+            pane=mix(pane,pane*vec3(1.2,1.04,.87),smoothstep(.49,.91,blind));
+            wall*=1.+.21*aperture.x*lip-.15*dirt*exp(-2.*abs(sill));
             if(q.y<lo.y)wall*=1.-.27*exp((q.y-lo.y)*11.);
             wall=mix(wall,sqrt(frame.rgb)*.77,aperture.x*aperture.y);
             c=mix(wall,pane,gloss);
@@ -310,7 +321,13 @@ void main(){
         float roll=tileRoof?.10*cos(6.283185*q.x):0.;
         c*=.88+.22*stain-.16*smoothstep(.68,.83,stain);
         c*=1.+visible*(.11*(hash(floor(q))-.5)+roll-.27*max(line.x,line.y));
-    }else if(kind==5)c=albedo*.69+vec3(.15,.14,.13);
+    }else if(kind==5){
+        vec2 wall=vec2(dot(p.xz,vec2(N.z,-N.x)),p.y);
+        float streak=noise(wall*vec2(1.57,.17)+3.7);
+        float dust=noise(wall*.31);
+        c=(albedo*.69+vec3(.15,.14,.13))*(.87+.105*streak+.123*dust);
+        c*=1.-.17*(1.-smoothstep(.15,2.2,p.y+.65*streak));
+    }
     else if(kind==6 && tex.a<.48){c=vec3(.083,.11,.12);gloss=1.;emission=interior(tex,V,N);}
     else if(kind==7){
         float lamp=round(albedo.r*2.);
@@ -320,12 +337,13 @@ void main(){
     }
     else if(kind==41){
         vec2 at=p.xz+pavingSeed;
-        float drift=(noise(at*.19)-.5)*.055;
+        float drift=(noise(at*.19)-.5)*.038;
         float r=abs(abs(uv.x-.5+drift)-.30);
         float fade=smoothstep(0.,.17,min(uv.y,1.-uv.y));
-        float strength=.032+.048*noise(at*.39)+.18*snowCover;
+        float strength=.049+.102*noise(at*.39)+.18*snowCover;
         float wear=1.-smoothstep(0.,.20,r);
-        wear*=.76+.24*noise(vec2(uv.x*32.,at.x*.31+at.y*.19));
+        wear*=.68+.27*noise(vec2(uv.x*32.,at.x*.31+at.y*.19))
+                +.20*noise(vec2(uv.x*12.,at.x*.07+at.y*.08));
         frag=vec4(vec3(1.-strength*wear*fade),1.);
         return;
     }
@@ -396,7 +414,7 @@ void main(){
     else if(kind==11){
         vec3 fold=sprays-.5;
         N=normalize(N*.83+fold*1.28+vec3(.0,.31,.0));
-        c=sqrt(albedo)*vec3(.97,1.11,.76)*(.31+.90*cluster+.19*fold.y);
+        c=sqrt(albedo)*vec3(1.015,1.035,.94)*(.22+1.12*cluster+.38*fold.y);
     }
     else if(kind==16){
         // Blend two vertical projections around the stem. A single planar
@@ -443,6 +461,7 @@ void main(){
             c=mix(c,upper,max(edge.x,edge.y))*.94+.006;
         }else c=sqrt(albedo)*.82+.025;
         c=mix(c,vec3(.36,.32,.28),.26*splash);
+        c*=1.+.095*smoothstep(.37,.73,local.y);
         // Sills face the road and are partly occluded by the flanks.
         c*=.76+.24*smoothstep(.10,.63,local.y);
         gloss=(.88-.32*splash)*(.65+.35*smoothstep(.15,.76,local.y));
@@ -531,16 +550,18 @@ void main(){
     else if(kind==14)c=asphalt(p.xz,N);
     else if(kind==19){
         float a=atan(local.z,local.x-sign(local.x)*.42),y=local.y-3.;
+        y+=.56*clamp(ceil((-y-.06)/.56),0.,2.);
         float fold=.5+.5*cos(16.*a+.07*sin(33.*y));
         float edge=min(y,.44-y);
         float pleat=sin(a*64.+1.7*sin(y*44.+a*4.));
-        c=vec3(.91,.125,.118)*(.88+.16*noise(vec2(a*95.,y*660.))+.065*pleat-.34*pow(fold,6.))*(.69+.31*smoothstep(0.,.071,edge));
+        c=vec3(.86,.068,.11)*(.88+.16*noise(vec2(a*95.,y*660.))+.065*pleat-.34*pow(fold,6.))*(.69+.31*smoothstep(0.,.071,edge));
         if(y<0.)c=vec3(.71,.067,.082)*(.85+.14*cos(a*32.));
         if(abs(edge-.021)<.002 || abs(edge-.030)<.001 || abs(y+.11)<.007)c=vec3(.95,.65,.24);
     }
     else if(kind==20){
-        c=abs(abs(local.x)-.42)<.09 && local.y>2.93 && local.y<3.51 ? vec3(.76,.51,.2)*(.89+.11*cos(local.y*470.)):vec3(.31,.26,.21);
-        gloss=.32;
+        c=abs(abs(local.x)-.42)<.09 && local.y>1.81 && local.y<3.51 ? vec3(.76,.51,.2)*(.89+.11*cos(local.y*470.)):vec3(.31,.26,.21);
+        c=mix(c,vec3(.46,.45,.42),.38);
+        gloss=.63;
     }
     else if(kind==17 || kind==53)c=paving(p,uv,N,kind==53,c);
     else if(kind==54){
@@ -588,7 +609,7 @@ void main(){
         float mowing=sin(comb.x*2.8+.36*noise(comb*.16));
         float nearby=irrigated && season!=3?1.-smoothstep(2.,8.,length(p-eye)):0.;
         // Match the colour of unresolved leaves to the aggregate canopy.
-        if(irrigated)c*=vec3(.88,.91,.84);
+        if(irrigated)c*=vec3(1.32,1.19,1.57)*(.87+.25*noise(x*1.8));
         c*=(.86+.28*variation+.025*mowing+tuft*.13*clump+fine*.24*strand)*(1.-.22*nearby);
         // A dark thatch of dead stems and compact earth under live blades.
         vec3 thatch=mix(vec3(.106,.077,.039),vec3(.211,.185,.063),.5+strand);
@@ -614,7 +635,7 @@ void main(){
         if(live>0. && .32*clump+.68*noise(x*49.) < live*(.43+.21*rim))discard;
         float shoots=(1.-smoothstep(.09,.34,clump))*.46*spray+.62*rim;
         float foliage=smoothstep(.33,.71,.53*spray*(.5+floret.x)+.47*clump);
-        c=mix(c,vec3(.147,.235,.047),clamp(shoots+.49*foliage+.24*rim,0.,1.));
+        c=mix(c,vec3(.147,.235,.047),clamp(shoots+.31*foliage+.24*rim,0.,1.));
         c*=1.+.29*(patchTone-.5)+spray*.32*(clump-.5)+fine*.35*floret.y;
         c=mix(c,vec3(.093,.153,.042)*(.74+.49*clump),.98*live);
         N=normalize(N+vec3(floret.x,.15,floret.y)*fine);
@@ -657,7 +678,7 @@ void main(){
         float closeHedge=row==1 && season!=3?1.-smoothstep(5.,12.,length(p-eye)):0.;
         if(coverage < .27*edge*edge*middle+.31*closeHedge)discard;
         vec3 stock=sqrt(albedo)*(1.-.24*closeHedge);
-        c=mix(vec3(.124,.201,.07),vec3(.337,.44,.144),tips)*stock;
+        c=mix(vec3(.143,.232,.08),vec3(.416,.529,.171),tips)*stock;
         if(stock.r > stock.g*1.38)c*=vec3(1.03,.61,.69);
         if(stock.b < stock.g*.52)c*=vec3(1.48,1.26,.81);
         c*=(.64+.42*smoothstep(.16,.82,p.y))*(1.+middle*(coverage-.5)*.73);
@@ -684,7 +705,7 @@ void main(){
     vec3 solar=solarLight(sun.y);
     float nl=dot(N,sun);
     float direct=visibility(abs(nl))*(kind==10?max(nl,-.38*nl):max(0.,nl));
-    vec3 ambient=mix(vec3(.125,.115,.106),vec3(.27,.40,.63),N.y*.5+.5);
+    vec3 ambient=mix(vec3(.125,.115,.106),vec3(.305,.402,.57),N.y*.5+.5);
     ambient=mix(ambient,vec3(.61,.68,.76)*(.76+.36*N.y),overcast());
     ambient*=light*mix(vec3(.61,.75,1.),vec3(1.),daylightLevel(sun.y));
     if(kind>=80 && kind<=84){
@@ -694,8 +715,27 @@ void main(){
         if(kind==80 || kind==83 || kind==84)direct*=mix(.09,clear,smoothstep(.003,.061,local.y));
     }
     if(kind==10||kind==11){
-        ambient*=vec3(1.04,1.,.78)*(.65+.56*noise(p.xz*1.7+p.y));
+        ambient*=vec3(1.12,1.,.84)*(.53+.76*noise(p.xz*1.7+p.y));
+        // Waxy leaf surfaces catch the sun in small, broken groups.
+        float fleck=smoothstep(.558,.819,noise(branch*13.7));
+        emission+=solar*direct*fleck*vec3(.225,.238,.169);
         ambient+=vec3(.12,.16,.04)*pow(max(0.,dot(-V,sun)),4.)*directLevel(sun.y);
+    }
+    // Diffuse sky is screened by nearby trees and buildings even where
+    // their direct shadows fall elsewhere. Integrate column elevations
+    // over a ground-space disc, with a softer response under foliage.
+    if((kind==14 || kind==17 || kind==42 || kind==15) && length(p-eye)<135.){
+        float blocked=0.;
+        vec2 dir=vec2(.78,.626);
+        for(int i=0;i<12;++i){
+            float r=1.6+float(i)*.94;
+            vec2 q=(p.xz-anchor.xz+r*dir)*districtScale+.5;
+            float y=textureLod(districtMap,q,0.).a;
+            float h=max(0.,abs(y)-p.y);
+            blocked+=(y<0.?.72:1.)*h*h/(r*r+h*h);
+            dir=mat2(-.737,.676,-.676,-.737)*dir;
+        }
+        ambient*=1.-.062*blocked*(1.-smoothstep(85.,135.,length(p-eye)));
     }
     if(kind==19){
         float rim=1.-clamp(dot(V,N),0.,1.);
@@ -703,6 +743,13 @@ void main(){
         emission+=vec3(.14,.054,.036)*pow(rim,4.)+lampLevel(sun.y)*c*c*vec3(1.6,.62,.22);
     }
     if(kind==6 && tex.a>.48)emission+=lampLevel(sun.y)*c*c*.076;
+    // Sunlit vertical masonry receives diffuse bounce from the ground.
+    // Keep the apertures dark and the response proportional to irradiance.
+    if(kind==1 || kind==2 || kind==5 || kind==79){
+        float side=1.-abs(N.y);
+        ambient+=side*vec3(.23,.202,.163)*directLevel(sun.y)*(1.-gloss);
+        direct*=1.+.36*side*(1.-gloss);
+    }
     vec3 radiance=c*c*(ambient+solar*direct)+emission;
     radiance+=localLights(N,V,c*c,gloss,water);
     float paneNormal=-water;
@@ -714,7 +761,7 @@ void main(){
     if(gloss>0.){
         vec3 R=reflect(-V,N);
         bool car=kind==12 || kind==46 || kind==47 || kind==48 || kind==51 || (kind>=56 && kind<=58);
-        float f0=kind==46?.54:kind==51?.051:kind==47?.044:kind==75?.066:kind==12||kind==77?.043:kind==43?.064:.13;
+        float f0=kind==46?.54:kind==51?.051:kind==47?.044:kind==75?.066:kind==12||kind==77?.043:kind==43?.064:kind==1?.047:.13;
         float rough=kind==12||kind==77?.325:kind==51||kind==75?.19:kind==43?.42:.28;
         float f=f0+(1.-f0)*pow(1.-clamp(dot(V,N),0.,1.),5.);
         vec3 sky=daylight(R,rough*8.);

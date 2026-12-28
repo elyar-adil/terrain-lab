@@ -315,6 +315,14 @@ fn boulevard_verges_are_staggered_and_respect_survey_clearings() {
         }],
         ..Default::default()
     };
+    let mut partial = clearing.clone();
+    partial.fill_street_gaps = true;
+    assert_eq!(trees, plant(&partial));
+    let at = trees.iter().find(|t| partial.covers([t.0, t.1])).unwrap();
+    partial.trees.push(crown_estimate("street", [at.0, at.1], 2.));
+    let filled = plant(&partial);
+    assert_eq!(filled.iter().filter(|t| (t.0 - at.0).hypot(t.1 - at.1) < 5.65).count(), 1);
+    assert!(filled.len() > 20);
     trees.retain(|t| !clearing.covers([t.0, t.1]));
     assert_eq!(trees, plant(&clearing));
 }

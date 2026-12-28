@@ -657,10 +657,11 @@ fn plant_with(
     let mut rng = Rng::new(seed ^ 0x74ee);
     let mut output = TreeOutput::default();
     let mut counts: Vec<(TreeRole, &'static str, usize)> = Vec::new();
+    let mut roots = Vec::new();
     // Reserve the tree budget for the observations first. Apply the climate
     // thinning and the deck clearance pass only to the procedural fill.
+    let sites = std::cell::LazyCell::new(|| super::survey::Sites::new(network, buildings, frame));
     if !survey.trees.is_empty() {
-        let sites = super::survey::Sites::new(network, buildings, frame);
         let stats = &mut output.survey;
         stats.original = survey.trees.len();
         for tree in &survey.trees {
@@ -678,6 +679,7 @@ fn plant_with(
             let Some(root) = sites.resolve(tree, trunk, survey, stats) else {
                 continue;
             };
+            roots.push(root);
             instance.x = root.x;
             instance.z = root.y;
             builder.add_instance(&prototype.key, instance);
@@ -753,8 +755,11 @@ fn plant_with(
         let mut spread = height;
         if matches!(list, Planting::Pruned(_)) && species.crown_m.1 >= 6. {
             let base = (species.clear_stem * 0.80).clamp(0.10, 0.86);
-            height = height.min((2.6 + maturity * 0.7) / base);
-            spread = spread.min(height * 1.3);
+            // Preserve enough crown depth after the road clearance pass.
+            // A flat cap on height made the entire nursery a row of discs.
+            let target = (2.8 + maturity * 0.9) / base;
+            height = height.min(target.max(10.8 + maturity * 2.6));
+            spread = (spread * 1.12).clamp(height * 1.05, height * 1.24);
         }
         // Per-tree variation, and only downwards: an instance tint above 1.0
         // clips in the payload's `u8` tint and the tree is brighter than the
@@ -771,7 +776,15 @@ fn plant_with(
         // Consume the normal random draws before rejecting a tree so an
         // observation on one side of the street leaves the other side alone.
         let rotation_y = rng.unit() * TAU;
-        if survey.covers([point.x, point.y]) {
+        // Test the corrected roots, including those just across the survey
+        // boundary. Never replace a skipped observation at its unsafe site.
+        let fill = role == TreeRole::Street && survey.fill_street_gaps;
+        let occupied = if fill {
+            roots.iter().any(|&p| point.distance(p) < 5.65)
+        } else {
+            survey.covers([point.x, point.y])
+        };
+        if occupied {
             return;
         }
         builder.add_instance(
@@ -793,6 +806,7 @@ fn plant_with(
         record(counts, role, species.key);
     };
 
+    let mut street_roots = roots.clone();
     // --- shelterbelts: rows of poplar along fields and country roads, by the
     // water willows, in the cold spruce; where they stand is the planner's call
     // (fertile, watered, flat ground) ----------------------------------------
@@ -845,7 +859,7 @@ fn plant_with(
         // includes different neighbouring roads must not re-roll the trees.
         let mut rng = Rng::new(seed ^ road.id.wrapping_mul(0x6b91_1759) ^ 0x01dd_7e93);
         let spacing = if boulevard {
-            rng.range(6.5, 7.1)
+            rng.range(5.95, 6.65)
         } else if avenue {
             rng.range(6.85, 7.8)
         } else {
@@ -907,7 +921,11 @@ fn plant_with(
                 let at = Vec2::new(point.x, point.z);
                 let before = output.instances;
                 let stock = if rng.chance(0.86) {
-                    avenue_stock
+                    if boulevard && layout.chance(0.32) {
+                        env.avenue(list, &mut layout).1
+                    } else {
+                        avenue_stock
+                    }
                 } else if boulevard {
                     env.avenue(list, &mut rng).1
                 } else {
@@ -934,6 +952,7 @@ fn plant_with(
                     last[side_index] = station;
                 }
                 if output.instances > before {
+                    street_roots.push(at);
                     let shelter =
                         direction > 0. && length > 120. && (station - length * 0.45).abs() < 6.;
                     if !planted || shelter {
@@ -942,6 +961,41 @@ fn plant_with(
                 }
             }
             station += spacing;
+        }
+        // A second, staggered row continues around the avenue returns.
+        // Only extend onto open land beyond a wide walk, away from shops.
+        if survey.fill_street_gaps && avenue && sidewalk >= 4. {
+            for (node, start) in [(road.from_node, true), (road.to_node, false)] {
+                if !network.junction(node).is_some_and(super::garden::formal_island) {
+                    continue;
+                }
+                let mut row = Rng::new(seed ^ road.id ^ node.wrapping_mul(0x731e_146b));
+                let mut s = 4.;
+                while s < (length - 6.).min(85.) {
+                    let at = if start { s } else { length - s };
+                    s += row.range(5.3, 7.);
+                    for side in [-1., 1.] {
+                        let d = side * (half + sidewalk + row.range(1.45, 3.25));
+                        let p = path.mitred_at(at, road.kerbside(at, d));
+                        let p = Vec2::new(p.x, p.z);
+                        if street_roots.iter().any(|&q| p.distance(q) < 4.75)
+                            || !sites.clear(p, 3.5)
+                        {
+                            continue;
+                        }
+                        let (growth, stock) = env.avenue(lists.street, &mut row);
+                        let before = output.instances;
+                        place(TreeRole::Street, p, stock, prototypes, &mut row, builder,
+                            &mut output, &mut counts, growth);
+                        if output.instances > before {
+                            street_roots.push(p);
+                            super::garden::clipped(builder,
+                                crate::math::Vec3::from_plan(p, level::GROUND),
+                                row.range(1.1, 1.72), row.range(1.01, 1.87), &mut row);
+                        }
+                    }
+                }
+            }
         }
         // Median belt on a divided street: one line down the middle of the
         // hedge, clear of the median's lamps.
@@ -1160,7 +1214,74 @@ fn plant_with(
                 street_env,
             );
             if output.instances > before {
+                street_roots.push(point);
                 tree_pit(builder, point, tangent, 1.25, PitStyle::Grass);
+            }
+        }
+        // Staggered shade planting behind the public footway. Keep the
+        // central garden low, with larger crowns framing the outside bend.
+        if super::garden::formal_island(junction) && survey.fill_street_gaps {
+            let mut layout = Rng::new(seed ^ junction.node.wrapping_mul(0x454b_6af7));
+            let lamps = crate::furniture::roundabout_lamps(junction);
+            for corner in &junction.corners {
+                let path = Path::flat(corner.walk.clone());
+                // Low hedging between the pits, broken at lamps and
+                // crossings. A separate seed keeps the trees independent.
+                let kerb = Path::flat(corner.kerb.clone());
+                let mut hedge = Rng::new(seed ^ kerb.length().to_bits());
+                let mut at = 4.5;
+                while at < kerb.length() - 4.5 {
+                    let edge = kerb.plan_at(at);
+                    let n = kerb.tangent_at(at).left_normal();
+                    at += hedge.range(0.69, 0.97);
+                    let Some(p) = [-1.08, 1.08].into_iter().map(|d| edge + n * d)
+                        .find(|&p| point_in_ring(p, &junction.walk_ring)
+                            && distance_to_polyline(p, &corner.walk) >= 2.15
+                            && sites.clear(p, 0.87))
+                    else { continue };
+                    if lamps.iter().any(|&(q, _)| p.distance(q) < 1.1)
+                        || street_roots.iter().any(|&q| p.distance(q) < 0.69)
+                    {
+                        continue;
+                    }
+                    let height = if hedge.chance(0.09) { 1.25 } else { hedge.range(0.50, 0.74) };
+                    super::garden::clipped(builder, crate::math::Vec3::from_plan(p, level::GROUND),
+                        hedge.range(0.51, 0.66), height, &mut hedge);
+                }
+                let mut s = 3.;
+                while s < path.length() - 3. {
+                    let tangent = path.tangent_at(s);
+                    let edge = path.plan_at(s);
+                    s += layout.range(4.9, 6.8);
+                    let n = tangent.left_normal();
+                    let outward = if point_in_ring(edge + n, &junction.walk_ring) { -1. } else { 1. };
+                    let p = edge + n * (outward * layout.range(1.6, 4.2));
+                    if point_in_ring(p, &junction.walk_ring)
+                        || street_roots.iter().any(|&q| p.distance(q) < 4.8)
+                        || !sites.clear(p, 3.6)
+                    {
+                        continue;
+                    }
+                    let (mut growth, stock) = env.avenue(lists.street, &mut layout);
+                    if !growth.alpine {
+                        growth.size *= layout.range(0.83, 1.14);
+                    }
+                    let before = output.instances;
+                    place(TreeRole::Street, p, stock, prototypes, &mut layout,
+                        builder, &mut output, &mut counts, growth);
+                    if output.instances == before {
+                        continue;
+                    }
+                    street_roots.push(p);
+                    for i in -1..=1 {
+                        let root = p + tangent * (i as f32 * 1.45) + n * layout.range(-0.43, 0.43);
+                        if sites.clear(root, 1.8) && !point_in_ring(root, &junction.walk_ring) {
+                            super::garden::clipped(builder,
+                                crate::math::Vec3::from_plan(root, level::GROUND),
+                                layout.range(0.81, 1.37), layout.range(0.75, 1.69), &mut layout);
+                        }
+                    }
+                }
             }
         }
         // The central parterre is designed for uninterrupted views over

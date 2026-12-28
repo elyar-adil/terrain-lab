@@ -25,6 +25,8 @@ target/release/terrain-lab gui kuitun-city/city.json crates/native/shots/kuitun-
 - [环岛树木记录](maps/kuitun-trees.json) 来自航拍和行车画面，32 条记录包含视频帧号、像素位置和估计树冠尺寸。树种未经现场确认，树根位置的不确定度为 3 至 4 米。仅有树冠证据的视频估计允许在记录误差范围和原观测区内调整树根，避开建筑和行车铺装。找不到可用根位时记录跳过原因，原始观测仍保留。其他区域的树木按规则种植。
 - 地图项目保存 `city.json`、`view.json`、`map.json`、包含树木观测快照的 `config.json` 和 `provenance.json`。在来源记录中查阅道路源编号、建筑的 `source`、`estimated`、`sourceFloors`、`sourceHeight` 和补建数量。地图有轮廓的建筑也可能使用估算楼高。保留项目文件和地图署名，便于复查。
 
+奎屯启用 `fillStreetGaps`，允许在观测树根之间补种路树。商场用 `glazedReturns` 生成沿街玻璃侧廊，`displayBowMetres` 指定屋顶显示屏中央向外弯曲的距离。
+
 ### 轨迹出图与原视频比较
 
 [北京路轨迹](shots/kuitun-drive.json) 覆盖原片约 439 至 499 秒，包含第 13170 至 14990 帧。播放器按源帧号在关键帧间做三次 Hermite 插值，使用标定视场角、滚转和径向畸变。车载相机高度固定为 1.97 米。渲染和播放均可在没有原视频的情况下运行。
@@ -42,6 +44,13 @@ target/release/terrain-lab track kuitun-city/city.json crates/native/shots/kuitu
 python scripts/video_compare.py crates/native/shots/kuitun-drive.json SOURCE.mp4 kuitun-short kuitun-report
 ```
 
+要看左侧生成、右侧原片的同步视频，请安装 FFmpeg 或 Python 包 `imageio-ffmpeg`。以下命令保留两边原始分辨率，另存指定帧的无损拼图。脚本只接受连续帧。
+
+```sh
+target/release/terrain-lab track kuitun-city/city.json crates/native/shots/kuitun-drive.json kuitun-core 13720 14120 1
+python scripts/drive_pair.py kuitun-core SOURCE.mp4 kuitun-pair.mp4 --still 13800 13980 14100
+```
+
 报告目录包含 `metrics.json` 和部分帧的原图、渲染、误差热图并排预览。脚本不做图像配准、缩放或曝光匹配，分别汇总全图和有遮罩时的有效区域 PSNR、亮度 SSIM。相邻帧还会比较光流。带地标的帧按拟合点和留出点报告重投影误差。模拟车流、遮挡、天气和视频压缩都会影响结果，指标仅覆盖导出的帧。
 
 如需从已有 COLMAP 模型重新导出轨迹，另装 `pycolmap`。模型需共用一个主点居中的 `SIMPLE_RADIAL` 相机，图像文件名主干为数字源帧号。[配准参数](shots/drive-registration.json) 只适用于相匹配的重建坐标系。重新建模后应复核原点、基轴、朝向和尺度。
@@ -52,7 +61,9 @@ python scripts/camera_track.py crates/native/shots/drive-registration.json MODEL
 
 ### 车流与摄影车间距
 
-车流从项目同目录的 `config.json` 读取 `traffic`。省略 `count` 时按全城车道总长每 115 米约一辆估算，默认目标范围为 32 至 3,200 辆，实际出车还受可用车道和初始间距限制。奎屯示例的环岛需求半径为 250 米、权重为 10，信号初相为 35 秒，预热 105 秒。已有项目保留生成时的配置。
+车流从项目同目录的 `config.json` 读取 `traffic`。省略 `count` 时按全城车道总长每 115 米约一辆估算，默认目标范围为 32 至 3,200 辆，实际出车还受可用车道和初始间距限制。奎屯示例的环岛需求半径为 250 米、权重为 10，信号初相为 35 秒，预热 108 秒。已有项目保留生成时的配置。
+
+可选的 `traffic.tracks` 用稀疏关键帧驱动车辆。每个关键帧依次记录预热结束后的秒数、车身中心 X 和 Z 坐标（米）。奎屯配置中的出租车和白车轨迹由画面估算，遮挡和出画部分经过插值或外推，最后一个关键帧后车辆停在终点。模拟车辆不会主动避让这些车辆。删除 `tracks` 可仅使用模拟车流。
 
 以下 PowerShell 命令手动运行默认跳过的诊断测试。它从项目读取地图和车流配置，用一次 30 Hz 全城预演比较 0 至 120 秒的 3,601 个预热时刻。可选环境变量 `KUITUN_WEIGHT` 只在本次测试中覆盖第一个需求区的权重。
 

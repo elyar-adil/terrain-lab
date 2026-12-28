@@ -129,7 +129,7 @@ void main(){
         if(sampleColor.a>0.){
             float angle=(sampleColor.a-.51)*3.14159265/.49;
             vec3 N=vec3(cos(angle),0.,sin(angle));
-            float f=.13+.87*pow(1.-clamp(dot(-d,N),0.,1.),5.);
+            float f=.026+.974*pow(1.-clamp(dot(-d,N),0.,1.),5.);
             c=mix(c,reflected(ray*z+N*.05,reflect(d,N)),f);
         }else if(sampleColor.a<-.01 && d.y<.0){
             vec2 q=(eye+ray*z).xz;
@@ -168,5 +168,13 @@ void main(){
         float clear=smoothstep(1.6,3.2,x.b/max(.001,x.g))*smoothstep(2.,4.,x.b);
         developed.b+=.74*clear*developed.b*(1.-developed.b);
     }
+    // Clear daylight: retain black detail while opening the midtones
+    // and the shoulder of bright sunlit surfaces.
+    float daylightContrast=directLevel(sun.y)*smoothstep(.18,.58,sun.y);
+    vec3 shoulder=developed*(1.-developed)*(developed-.39);
+    developed+=daylightContrast*.96*shoulder;
+    // Slight lens flare in the toe and a warmer response to direct sun.
+    developed+=daylightContrast*(vec3(.014,.011,.009)*(1.-developed)
+        +vec3(.034,.006,-.011)*developed*developed);
     frag=vec4(developed,1.);
 }

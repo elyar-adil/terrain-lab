@@ -91,6 +91,8 @@ fn kuitun_drive_clearance() -> Result<()> {
     eprintln!("demand: {:?}", profile.demand);
     let track = Track::read(include_bytes!("../../../shots/kuitun-drive.json"))?;
     let baseline = (profile.warmup_seconds * 30.).round() as usize;
+    // Changing the simulated warmup must never offset the observations.
+    let tracks = std::mem::take(&mut profile.tracks);
     profile.warmup_seconds = 0.;
     let net = city_scene::scene::derive_city(&city);
     let signals = city_scene::street::signal_plan(&net);
@@ -156,18 +158,64 @@ fn kuitun_drive_clearance() -> Result<()> {
             eprintln!("simulated {}s", n / 30);
         }
     }
+    let observed_sizes: Vec<_> = tracks
+        .iter()
+        .map(|track| {
+            let p = track.pose(0.);
+            let variant = if track.taxi {
+                0
+            } else {
+                city_scene::car::car_variant_at(p.x, p.z)
+            };
+            dimensions(city.seed as u64, variant)
+        })
+        .collect();
+    let mut nearest = f32::INFINITY;
+    let observed: Vec<Vec<_>> = cameras
+        .iter()
+        .map(|cam| {
+            tracks
+                .iter()
+                .zip(&observed_sizes)
+                .map(|(actor, &size)| {
+                    let pose = actor.pose((cam.frame - track.first()) as f32 / track.fps as f32);
+                    nearest = nearest.min(gaps(cam, pose, size).0);
+                    let (s, c) = pose.heading.sin_cos();
+                    Camera {
+                        x: pose.x,
+                        z: pose.z,
+                        forward: [c, -s],
+                        ..*cam
+                    }
+                })
+                .collect()
+        })
+        .collect();
+    if !tracks.is_empty() {
+        eprintln!("camera to tracked vehicle minimum gap {nearest:.3}m");
+        assert!(nearest > 0., "tracked vehicle overlaps the filming car");
+    }
     let mut scores: Vec<_> = (0..=last_start)
         .into_par_iter()
         .map(|start| {
             let mut all = Score::default();
             let mut core = Score::default();
-            for cam in &cameras {
+            for (frame_index, cam) in cameras.iter().enumerate() {
                 let [fx, fz] = cam.forward;
                 let (mut gap, mut point, mut id, mut ahead) =
                     (f32::INFINITY, f32::INFINITY, 0, false);
                 for &(i, a, b) in &history[start + cam.tick] {
                     let x = a.x + cam.alpha * (b.x - a.x) - cam.x;
                     let z = a.z + cam.alpha * (b.z - a.z) - cam.z;
+                    for actor in &observed[frame_index] {
+                        if (x + cam.x - actor.x).abs() < 9. && (z + cam.z - actor.z).abs() < 9. {
+                            let (g, _) = gaps(actor, a.interpolate(b, cam.alpha), sizes[i]);
+                            if g < gap {
+                                gap = g;
+                                id = i;
+                            }
+                        }
+                    }
                     let forward = fx * x + fz * z;
                     let side = (fx * z - fz * x).abs();
                     // Presence of traffic on or near the path, not an occlusion test.
@@ -236,7 +284,10 @@ fn kuitun_drive_clearance() -> Result<()> {
         }
     }
     if env::var_os("KUITUN_WEIGHT").is_none() {
-        assert_eq!(overlaps, 0, "configured traffic overlaps the filming car");
+        assert_eq!(
+            overlaps, 0,
+            "configured traffic overlaps the filming car or a tracked vehicle"
+        );
     }
     Ok(())
 }

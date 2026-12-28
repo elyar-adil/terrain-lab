@@ -89,13 +89,17 @@ impl TreeSurveyArea {
 pub struct TreeSurvey {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
+    /// A partial canopy inventory still allows the street planner to fill
+    /// vacant kerb sites. Complete surveys and surveyed clearings opt out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fill_street_gaps: bool,
     pub areas: Vec<TreeSurveyArea>,
     pub trees: Vec<SurveyTree>,
 }
 
 impl TreeSurvey {
     pub fn is_empty(&self) -> bool {
-        self.areas.is_empty() && self.trees.is_empty() && self.notes.is_empty()
+        !self.fill_street_gaps && self.areas.is_empty() && self.trees.is_empty() && self.notes.is_empty()
     }
 
     pub fn covers(&self, point: [f32; 2]) -> bool {

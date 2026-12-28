@@ -43,7 +43,7 @@ vec3 kerbStone(vec3 world,vec2 st,inout vec3 normal){
     float dirt=top?0.:1.-smoothstep(.005,.10,h+.056*(runoff-.5)+.024*(patina-.5));
     float block=hash(vec2(floor(station),pavingSeed.x));
     vec3 granite=mix(vec3(.455,.457,.451),vec3(.569,.53,.468),.21+.52*block);
-    granite*=.93+.095*patina+.055*runoff-.068*specks;
+    granite*=.83+.155*patina+.138*runoff-.11*specks;
     granite*=1.-dirt*(.28+.22*patina);
     float edge=abs(fract(station+.5)-.5);
     float aa=max(.0006,span*.52);
@@ -64,10 +64,15 @@ vec3 kerbStone(vec3 world,vec2 st,inout vec3 normal){
 vec3 asphalt(vec2 world,inout vec3 normal){
     vec2 at=world+pavingSeed;
     float pixel=max(length(dFdx(world)),length(dFdy(world)));
-    // Binder ages gradually across a paving run. Limit the whole range
-    // to three colour levels so the lane wear remains the dominant pattern.
-    float age=noise(at*.026)-.5;
-    vec3 binder=vec3(.284,.288,.293)+vec3(.012,.011,.009)*age;
+    // Oxidation and patches of exposed aggregate remain visible beyond
+    // the range where individual chips can be resolved.
+    float age=noise(at*.046)-.5;
+    float mottling=.55*noise(at*.46)+.3*noise(at*1.67)+.15*noise(at*6.)-.5;
+    vec3 binder=vec3(.287,.288,.306)+vec3(.043,.039,.035)*age+.059*mottling;
+    // Old surface treatments leave low-frequency, feathered patches
+    // even after the individual stones disappear into the pixel.
+    float treatment=smoothstep(.54,.71,noise(at*.227+.15*noise(at*2.9)));
+    binder+=treatment*vec3(.014,.013,.010);
     if(tile.x<=0.)return binder;
     // Smooth cross-axis offsets break the repeat without patch seams or
     // blending multiple chips over one another. Mips integrate the footprints.
@@ -101,11 +106,11 @@ vec3 roadPaint(vec2 world,vec3 paint,bool solid){
     float wear=smoothstep(.45,.84,.41*scuff+.59*noise(at*7.8+scuff));
     float chip=mineralFlakes(xy,.033,pixel,.017+.72*wear);
     float fines=mineralFlakes(at,.012,pixel,.13+.65*wear);
-    float loss=(solid?1.:.72)*(.13*wear+max(.71*chip,.47*fines));
+    float loss=(solid?1.:.72)*(.45*wear+.08*scuff+max(.71*chip,.47*fines));
     // The transparent texels of dashed lines dilute RGB at the mip boundary.
     // Restore the paint value without altering the geometric cutout.
     if(!solid && tile.x<.2)paint=max(paint,vec3(.65,.65,.63));
-    paint*=.926+.082*(scuff-.5)-.026*wear;
+    paint*=.808+.185*(scuff-.5)-.113*wear;
     return mix(paint,vec3(.284,.29,.296),loss);
 }
 

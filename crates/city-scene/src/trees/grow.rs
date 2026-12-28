@@ -516,7 +516,7 @@ impl<'a, 'b> Grower<'a, 'b> {
         let lean = if self.arch.lean > 0.0 {
             self.rng.direction() * self.arch.lean * self.rng.range(0.45, 1.50)
         } else {
-            self.rng.direction() * 0.030
+            self.rng.direction() * (0.047 + 0.021 * self.plan.phase.cos())
         };
         let leader = self.plan.top;
         // The leader: a real trunk with a real flare at the foot, thinning as it

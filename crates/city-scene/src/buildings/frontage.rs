@@ -81,6 +81,33 @@ pub(super) fn screen(ring: &[Vec2], top: f32, r: &BuildingRecipe, builder: &mut 
                 STEEL,
             );
         }
+        if let Some(bow) = r.display_bow_metres {
+            // Faceted cabinets follow a shallow parabolic bow. Each chord
+            // carries its own bezel and face, with supports on the roof.
+            let count = (w / 1.25).ceil() as usize;
+            let point = |j: usize| {
+                let u = j as f32 / count as f32;
+                f.point(0.18 + (w - 0.36) * u, -0.46 + 4. * u * (1. - u) * bow.min(w * 0.15))
+            };
+            for j in 0..count {
+                let (a, b) = (point(j), point(j + 1));
+                let panel = Face {
+                    left: a,
+                    right: (b - a).normalize(),
+                    out: (b - a).normalize().left_normal(),
+                    width: a.distance(b),
+                };
+                panel.panel(builder, [0., panel.width], [top, top + h], [0., 0.24], STEEL);
+                panel.panel(
+                    builder,
+                    [0.005, panel.width - 0.005],
+                    [top + 0.13, top + h - 0.13],
+                    [0.24, 0.27],
+                    [0.044, 0.047, 0.059],
+                );
+            }
+            continue;
+        }
         let blades = (h / 0.35).round().max(1.) as usize;
         for j in 0..blades {
             let y = top + (j as f32 + 0.24) * h / blades as f32;
@@ -152,6 +179,43 @@ pub(super) fn retail(
     }
     let w = f.width;
     let h = top - base;
+    // Continue the gallery down the long returns on a corner centre.
+    // The spandrel conceals floor slabs between the glazed shop levels.
+    if r.glazed_returns && h > 4. {
+        for j in 0..ring.len() {
+            let wall = Face::new(ring, j);
+            if j == i || wall.width < 14. {
+                continue;
+            }
+            let n = (wall.width / r.bay_metres.max(2.5)).round().max(2.) as usize;
+            let pitch = wall.width / n as f32;
+            let floors = (h / r.storey_metres.max(2.5)).round().max(1.) as usize;
+            let rise = (h - 1.2) / floors as f32;
+            wall.panel(builder, [0., wall.width], [top - 1.2, top], [0., 0.82], METAL);
+            wall.panel(builder, [0., wall.width], [base - 0.18, base + 0.2],
+                [0., r.canopy_metres.max(0.85)], STEEL);
+            for bay in 0..n {
+                let x = pitch * bay as f32;
+                let end = x + pitch;
+                if bay % 5 == 4 {
+                    wall.panel(builder, [x, end], [base, top - 1.2], [0., 0.63], METAL);
+                    continue;
+                }
+                wall.panel(builder, [x, x + 0.55], [base, top - 1.2], [0., 0.57], r.cladding);
+                for k in 0..floors {
+                    let y = base + k as f32 * rise;
+                    let tint = r.tint.map(|v| v * (0.32 + 0.18 * super::hash_u32(163, bay as i32, k as i32)));
+                    builder.wall("cnres.glass", wall.point(x + 0.55, 0.08), wall.point(end, 0.08),
+                        y + 0.55, y + rise - 0.13, Some(tint));
+                    wall.panel(builder, [x + 0.55, end], [y, y + 0.55], [0., 0.34], STEEL);
+                }
+                for m in 1..4 {
+                    let u = x + 0.55 + (pitch - 0.55) * m as f32 * 0.25;
+                    wall.panel(builder, [u - 0.04, u + 0.04], [base, top - 1.2], [0.08, 0.19], STEEL);
+                }
+            }
+        }
+    }
     let split = w * (1. - r.ribbed_fraction);
     let bays = r.poster_count.map_or_else(
         || (split / r.bay_metres).round().max(1.) as usize,

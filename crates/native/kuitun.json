@@ -6,16 +6,39 @@
   "density": 0.51,
   "fillMissing": true,
   "traffic": {
-    "warmupSeconds": 105, "signalOffset": 35,
+    "warmupSeconds": 108, "signalOffset": 35,
     "demand": [{"centre":[1.542,49.683],"radius":250,"weight":10}],
-    "taxiShare": 0.19, "taxiPaint": [[255,204,8],[5,177,101]], "platePrefix":"新D"
+    "taxiShare": 0.19, "taxiPaint": [[255,228,6],[4,204,116]], "platePrefix":"新D",
+    "tracks": [{
+      "source":"Beijing Road drive 13170–14990 · approximate ground-plane fit from taxi rear width and bumper elevation, smoothed centreline",
+      "taxi":true, "colour":0,
+      "keys":[
+        [0,-199,12.9],[3,-189,13.7],[6,-183.5,14.1],[8,-179,14.3],[10,-170.2,14.9],
+        [13,-153,16.6],[16,-130.5,19.3],[18,-113.6,23.2],[20,-95.1,29.1],
+        [22,-74.8,36.1],[24,-56,41.7],[26,-41,48.7],[28,-30,57],
+        [30,-20.9,67.8],[32,-9.9,76.3],[33,-3,78.8],[34,3.5,79.4],
+        [36,14,76.2],[38,24.1,70.1],[40,35.3,60.35],[42,49.4,52.35],
+        [44,62.7,48.8],[46,74.1,46.9],[48,85.6,46.8],[50,99.6,45.3],
+        [53,126,40.2],[55,144,35.2],[57,163,35],[59,184,36.9],[62,219,40]
+      ]
+    },{
+      "source":"Beijing Road drive 13380-14100, white car in adjacent lane, extrapolated along connected avenues outside observations",
+      "taxi":false, "colour":0,
+      "keys":[
+        [0,-261,10.9],[5,-222,14.1],[7,-199,16],[9,-176,18.1],[11,-161,19.3],
+        [13,-146,21.4],[15,-131,24.7],[17,-114,28.5],[19,-95,33],[21,-78,38.4],
+        [23,-60,44.1],[25,-44,50.3],[27,-33,57.3],[29,-23.8,70.1],[30,-18,76.2],
+        [31,-12.5,81.8],[32,-10.5,89],[35,-13.5,113.5],[42,-22.2,178],
+        [49,-30,237],[56,-32.2,306],[62,-34.5,370]
+      ]
+    }]
   },
   "climate": {"temperatureC": 8.1, "moisture": 0.22, "elevationM": 520, "snow": 0.03, "coastKm": 1800},
   "view": {
     "eye": [-103.35226,1.97,24.55594], "target": [-36.32907,0.3311,35.92278],
-    "sun": [-0.31,0.86,0.49], "width": 1280, "height": 720, "fov": 52.22, "radius": 405,
+    "sun":[-0.69,0.78,0.095], "width": 1280, "height": 720, "fov": 52.22, "radius": 405,
     "lens":{"k1":-0.046888,"rollDegrees":-0.46},
-    "exposure":0.24,"environment":{"cloudCover":0.13,"visibilityMetres":22500}
+    "exposure":0.24,"environment":{"cloudCover":0.115,"visibilityMetres":22500}
   },
   "streetRules":[
     {"ids":[315109281,315109284],"section":{"lanes":3,"laneWidth":3.45,"median":7.6,"inner":0.4,"sidewalk":6.5},
@@ -34,22 +57,23 @@
     {"id":9000000000002,"kind":"mall","centre":[231,-17],"size":[102,67],"yaw":4.8,"floors":5,"height":24,"chamfer":8,"recipe":"retailHall","source":"drive 480,488,496,498 · air 110 · podium"},
     {"id":9000000000003,"kind":"office","centre":[168,122],"size":[34,32.5],"yaw":4.8,"floors":25,"height":100.0,"recipe":"stoneHotel","source":"drive 450,454,458,460,466 · window grid · air 2520 云通中金广场"},
     {"id":9000000000004,"kind":"mall","centre":[212,102],"size":[127,70],"yaw":4.8,"floors":5,"height":24.5,"chamfer":5,"recipe":"storefront","source":"air 109,110 · drive 466,498"},
-    {"id":9000000000005,"kind":"mall","centre":[84,117],"size":[102,78],"yaw":-3,"floors":5,"height":23,"chamfer":15,"recipe":"retailHall","source":"air 123,125 · drive 466,470 · curved retail frontage"},
-    {"id":9000000000006,"kind":"housing","centre":[158,188],"size":[28,50],"yaw":5,"floors":31,"height":96,"recipe":"sandFlats","source":"drive 466,470 · east tower"},
-    {"id":9000000000007,"kind":"housing","centre":[269,108],"size":[22,42],"yaw":5,"floors":29,"height":94,"recipe":"lightFlats","source":"drive 460,466,496,498"},
-    {"id":9000000000008,"kind":"housing","centre":[224,-95],"size":[36,34],"yaw":6,"floors":29,"height":91,"recipe":"lightFlats","source":"drive 460,480,488"},
+    {"id":9000000000005,"kind":"mall","centre":[85,149],"size":[96,88],"yaw":16,"floors":4,"height":18.6,"chamfer":23,"recipe":"cornerMall","source":"air 123,125 · drive 13980,14100 · display upper corners triangulated, depth estimated"},
+    {"id":9000000000006,"kind":"housing","centre":[159,198],"size":[24,51],"yaw":5,"floors":28,"height":88,"recipe":"sandFlats","source":"drive 466,470 · east tower"},
+    {"id":9000000000007,"kind":"housing","centre":[335,107],"size":[19,27],"yaw":5,"floors":31,"height":99,"recipe":"lightFlats","source":"drive 460,466,496,498"},
+    {"id":9000000000008,"kind":"housing","centre":[205,-92],"size":[36,34],"yaw":6,"floors":29,"height":91,"recipe":"lightFlats","source":"drive 460,480,488"},
     {"id":9000000000009,"kind":"mall","centre":[-84,97],"size":[94,62],"yaw":10,"floors":3,"height":15.5,"chamfer":7,"recipe":"storefront","source":"air 123,125 · drive 454"},
     {"id":9000000000010,"kind":"office","centre":[-161,66],"size":[35,40],"yaw":4.8,"floors":10,"height":38,"chamfer":6,"recipe":"banded","source":"air 110,123 · drive 454"},
     {"id":9000000000011,"kind":"mall","centre":[353,-38],"size":[120,68],"yaw":4.8,"floors":5,"height":27,"recipe":"ribbedMall","source":"友好时尚购物中心 · OSM POI 4794371610 · drive 14820–14990 west corner and sign · air 1800 south facade · depth estimated"}
   ],
   "recipes": {
     "ribbedMall":{"skin":"grid","retail":true,"entranceEdge":2,"storeyMetres":5.4,"bayMetres":7.8,"cladding":[0.87,0.81,0.72],"tint":[0.20,0.23,0.26],"weather":0.11,"canopyMetres":3.1,"forecourtMetres":31,"ribbedFraction":0.47,"posterCount":4,"screenMetres":12.6,"lettering":"新疆友好集团奎屯友好时尚购物中心"},
-    "blueCurtain":{"skin":"curtain","screenMetres":6.5,"lettering":"融昌 大厦","finDepth":0.16,"storeyMetres":4.0,"bayMetres":1.21,"cladding":[0.51,0.56,0.61],"tint":[0.17,0.42,0.63],"weather":0.065},
-    "stoneHotel":{"skin":"grid","screenMetres":5.8,"pierFraction":0.38,"storeyMetres":4.0,"bayMetres":5.45,"cladding":[0.86,0.74,0.61],"tint":[0.15,0.18,0.21],"weather":0.16},
-    "retailHall":{"skin":"grid","storeyMetres":4.8,"bayMetres":8.8,"cladding":[0.77,0.77,0.76],"tint":[0.28,0.39,0.4],"weather":0.11,"canopyMetres":3.5},
+    "blueCurtain":{"skin":"curtain","screenMetres":6.5,"lettering":"融昌 大厦","finDepth":0.16,"storeyMetres":4.0,"bayMetres":1.21,"cladding":[0.51,0.56,0.61],"tint":[0.17,0.55,0.84],"weather":0.065},
+    "stoneHotel":{"skin":"grid","screenMetres":5.8,"pierFraction":0.50,"storeyMetres":4.0,"bayMetres":5.45,"cladding":[0.86,0.74,0.61],"tint":[0.15,0.18,0.21],"weather":0.16},
+    "cornerMall":{"skin":"grid","retail":true,"entranceEdge":7,"glazedReturns":true,"screenMetres":10.8,"displayBowMetres":1.55,"posterCount":3,"storeyMetres":4.65,"bayMetres":7.2,"cladding":[0.91,0.89,0.87],"tint":[0.25,0.33,0.4],"weather":0.13,"canopyMetres":3.1},
+    "retailHall":{"skin":"grid","retail":true,"glazedReturns":true,"entranceEdge":5,"posterCount":1,"storeyMetres":4.8,"bayMetres":8.8,"cladding":[0.77,0.77,0.76],"tint":[0.28,0.39,0.4],"weather":0.11,"canopyMetres":3.5},
     "storefront":{"skin":"grid","storeyMetres":4.9,"bayMetres":7.5,"cladding":[0.61,0.55,0.45],"tint":[0.24,0.22,0.23],"weather":0.2,"canopyMetres":3.4},
-    "lightFlats":{"skin":"grid","storeyMetres":3.1,"bayMetres":3.4,"cladding":[0.87,0.86,0.83],"tint":[0.37,0.39,0.44],"weather":0.14},
-    "sandFlats":{"skin":"grid","storeyMetres":3.1,"bayMetres":3.6,"cladding":[0.8,0.64,0.46],"tint":[0.32,0.31,0.3],"weather":0.17},
+    "lightFlats":{"skin":"grid","pierFraction":0.62,"storeyMetres":3.1,"bayMetres":3.4,"cladding":[0.87,0.86,0.83],"tint":[0.37,0.39,0.44],"weather":0.14},
+    "sandFlats":{"skin":"grid","pierFraction":0.63,"storeyMetres":3.1,"bayMetres":3.6,"cladding":[0.8,0.64,0.46],"tint":[0.32,0.31,0.3],"weather":0.17},
     "banded":{"skin":"ribbon","storeyMetres":3.8,"bayMetres":3.1,"cladding":[0.74,0.76,0.78],"tint":[0.22,0.34,0.4],"weather":0.23},
     "publicHall": {
       "skin": "grid", "storeyMetres": 5.8, "bayMetres": 5.4,

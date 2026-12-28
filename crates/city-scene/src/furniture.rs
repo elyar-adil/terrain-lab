@@ -379,7 +379,7 @@ fn lathe_round(
 
 /// The ornamental footway lamp of a Chinese town's main streets (玉兰灯):
 /// a dark fluted column about 5.5 m tall, a cluster of white magnolia-bud
-/// globes on curved arms at its head, and on Xinjiang's streets a pair of red
+/// globes on curved arms at its head, and on Xinjiang's streets paired strings of red
 /// lanterns hung from brackets half way up. True metres, scale 1. Three
 /// prototypes share one transform: the metal, the globes and the lanterns.
 fn deco_lamp(builder: &mut MeshBuilder) {
@@ -463,7 +463,7 @@ fn deco_lamp(builder: &mut MeshBuilder) {
         );
         lathe_round(builder, globe, p(0.56, 5.16), &bud(0.11), 24);
     }
-    // Two lanterns across the footway's line (local ±X), each on a short
+    // Two lantern strings across the footway's line (local ±X), each on a short
     // bracket: a red drum with gold caps and a tassel.
     for side in [-1.0_f32, 1.0] {
         let x = side * 0.42;
@@ -486,52 +486,56 @@ fn deco_lamp(builder: &mut MeshBuilder) {
             0.006,
             4,
         );
-        lathe(
-            builder,
-            metal,
-            top + Vec3::new(0.0, 0.44, 0.0),
-            &[(0.08, 0.0), (0.08, 0.06)],
-            10,
-        );
-        // The lantern: a silk skin over bamboo ribs, so it bulges between
-        // sixteen ribs instead of being a turned solid.
-        {
-            let profile = rounded(
-                &[
-                    (0.08, 0.0),
-                    (0.17, 0.05),
-                    (0.22, 0.14),
-                    (0.235, 0.22),
-                    (0.22, 0.3),
-                    (0.17, 0.39),
-                    (0.08, 0.44),
-                ],
-                5,
+        for tier in 0..3 {
+            let top = top + Vec3::new(0., -0.56 * tier as f32, 0.);
+            lathe(
+                builder,
+                metal,
+                top + Vec3::new(0.0, 0.44, 0.0),
+                &[(0.08, 0.0), (0.08, 0.06)],
+                10,
             );
-            let around = 96;
-            let rings: Vec<Vec<Vec3>> = profile
-                .iter()
-                .map(|(r, y)| {
-                    (0..around)
-                        .map(|k| {
-                            let angle = k as f32 / around as f32 * std::f32::consts::TAU;
-                            let fold =
-                                (0.5 + 0.5 * (angle * 16. + 0.07 * (y * 33.).sin()).cos()).powi(3);
-                            let rib = 1. - 0.054 * fold + 0.006 * (angle * 32. + y * 24.).sin();
-                            top + Vec3::new(angle.cos() * r * rib, *y, angle.sin() * r * rib)
-                        })
-                        .collect()
-                })
-                .collect();
-            skin(builder, lantern, &rings);
+            // The lantern: a silk skin over bamboo ribs, so it bulges between
+            // sixteen ribs instead of being a turned solid.
+            {
+                let profile = rounded(
+                    &[
+                        (0.08, 0.0),
+                        (0.17, 0.05),
+                        (0.22, 0.14),
+                        (0.235, 0.22),
+                        (0.22, 0.3),
+                        (0.17, 0.39),
+                        (0.08, 0.44),
+                    ],
+                    3,
+                );
+                let around = 48;
+                let rings: Vec<Vec<Vec3>> = profile
+                    .iter()
+                    .map(|(r, y)| {
+                        (0..around)
+                            .map(|k| {
+                                let angle = k as f32 / around as f32 * std::f32::consts::TAU;
+                                let fold =
+                                    (0.5 + 0.5 * (angle * 16. + 0.07 * (y * 33.).sin()).cos()).powi(3);
+                                let rib = 1. - 0.054 * fold + 0.006 * (angle * 32. + y * 24.).sin();
+                                top + Vec3::new(angle.cos() * r * rib, *y, angle.sin() * r * rib)
+                            })
+                            .collect()
+                    })
+                    .collect();
+                skin(builder, lantern, &rings);
+            }
+            lathe(
+                builder,
+                metal,
+                top + Vec3::new(0.0, -0.06, 0.0),
+                &[(0.08, 0.0), (0.08, 0.06)],
+                10,
+            );
         }
-        lathe(
-            builder,
-            metal,
-            top + Vec3::new(0.0, -0.06, 0.0),
-            &[(0.08, 0.0), (0.08, 0.06)],
-            10,
-        );
+        let top = top + Vec3::new(0., -1.12, 0.);
         // Silk cords gather under the lower ferrule and fan out under
         // gravity. Keep the ends independent, with staggered lengths.
         lathe(
@@ -1140,7 +1144,7 @@ fn deco_lamps(
             let offset = side * (kerb + if promenade { 1.05 } else { 0.75 });
             let mut point = path.mitred_at(station, road.kerbside(station, offset));
             point.y += level::KERB;
-            let scale = if promenade { 1.47 } else { 1. };
+            let scale = if promenade { 1.77 } else { 1. };
             if !clears_decks(decks.iter().copied(), point, 5.75*scale, scale) {
                 continue;
             }
@@ -1155,7 +1159,7 @@ fn deco_lamps(
                         point.x,
                         point.y,
                         point.z,
-                        yaw_along_x(along),
+                        yaw_along_z(along),
                         scale,
                         [1.0, 1.0, 1.0],
                     ),
@@ -1680,9 +1684,18 @@ pub(crate) fn place_distribution(
             if !clears_decks(decks.iter().copied(), base, KERB_LAMP.height, KERB_LAMP.reach) {
                 continue;
             }
-            builder.add_instance("furniture/lamp", Instance::new(
-                point.x, base.y, point.y, yaw_along_z(direction), 1., [1.;3],
-            ));
+            if crate::trees::garden::formal_island(junction) {
+                for key in ["furniture/lamp.deco", "furniture/lamp.globe", "furniture/lantern"] {
+                    builder.add_instance(
+                        key,
+                        Instance::new(point.x, base.y, point.y, yaw_along_x(direction), 1.77, [1.; 3]),
+                    );
+                }
+            } else {
+                builder.add_instance("furniture/lamp", Instance::new(
+                    point.x, base.y, point.y, yaw_along_z(direction), 1., [1.;3],
+                ));
+            }
             output.lamps += 1;
         }
     }

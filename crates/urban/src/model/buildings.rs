@@ -82,10 +82,17 @@ pub struct BuildingRecipe {
     /// Height above the roof slab, independent of occupied floors.
     #[serde(default)]
     pub screen_metres: f32,
+    /// Outward bow of a roof display on the selected frontage. Omitted
+    /// for open louvres and freestanding roof letters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_bow_metres: Option<f32>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub lettering: String,
     #[serde(default)]
     pub retail: bool,
+    /// Continue glazed galleries along the long side walls of a mall.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glazed_returns: bool,
     #[serde(default)]
     pub ribbed_fraction: f32,
     #[serde(default)]
@@ -103,6 +110,10 @@ impl BuildingRecipe {
             && (0.0..=100.).contains(&self.forecourt_metres)
             && (self.forecourt_metres == 0. || self.entrance_edge.is_some())
             && (0.0..=15.).contains(&self.screen_metres)
+            && self.display_bow_metres.is_none_or(|d| {
+                (0.0..=6.).contains(&d) && self.screen_metres >= 1.
+                    && self.entrance_edge.is_some() && self.lettering.is_empty()
+            })
             && self.lettering.chars().count() <= 48
             && (self.lettering.is_empty() || self.screen_metres >= 1.)
             && (0.0..=1.).contains(&self.ribbed_fraction)

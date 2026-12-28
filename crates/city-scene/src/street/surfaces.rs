@@ -664,12 +664,46 @@ pub(super) fn median_and_hazard(
     };
     let soil_start = cap(from, 1., road.crossing_start || road.walk_start, builder);
     let soil_end = cap(to, -1., road.crossing_end || road.walk_end, builder);
+    // Maintenance strip on each side of a broad planted reservation.
+    // Its inner edge is also the limit of the generated turf.
+    let soil_half = if crate::trees::garden::wide_strip(road) {
+        let inset = (half * 0.19).min(0.79);
+        for sign in [-1., 1.] {
+            let centre = sign * (half - inset * 0.5);
+            for ab in joints.windows(2) {
+                let a = ab[0].max(soil_start);
+                let b = ab[1].min(soil_end);
+                if b <= a {
+                    continue;
+                }
+                let at = |s| surface.point(s, sign * (half - inset), super::level::KERB);
+                let (a, b) = if sign > 0. { (b, a) } else { (a, b) };
+                super::kerb_face(builder, at(a), at(b), a, b,
+                    super::level::KERB - super::level::MEDIAN);
+            }
+            ribbon(
+                builder,
+                "sidewalk",
+                surface,
+                centre - inset * 0.5,
+                centre + inset * 0.5,
+                soil_start,
+                soil_end,
+                super::level::KERB,
+                None,
+                super::Uvs::Frame,
+            );
+        }
+        half - inset
+    } else {
+        half
+    };
     ribbon(
         builder,
         "median.plant",
         surface,
-        -half,
-        half,
+        -soil_half,
+        soil_half,
         soil_start,
         soil_end,
         super::level::MEDIAN,
@@ -1359,6 +1393,29 @@ pub(super) fn roundabout(
             .collect()
     };
     let segments = ((island * 3.0) as usize).clamp(48, 160);
+    // Soft tyre polishing on the circulating lanes. Use the same wear
+    // shader as the approaches, keeping both tracks inside the circle.
+    let width = junction.circle - island;
+    if width >= 3. {
+        let lanes = (width / 3.5).round().clamp(1., (width / 3.).floor()) as usize;
+        let steps = (junction.circle * 6.).ceil().clamp(72., 360.) as usize;
+        for lane in 0..lanes {
+            let radius = island + (lane as f32 + 0.5) * width / lanes as f32;
+            let edge = |i: usize, d: f32| {
+                let t = (i % steps) as f32 / steps as f32 * std::f32::consts::TAU;
+                let drift = 0.16 * (t * 5. + lane as f32).sin();
+                Vec3::from_plan(centre + Vec2::new(t.cos(), t.sin()) * (radius + drift + d),
+                    super::level::ROAD + 0.006)
+            };
+            for i in 0..steps {
+                let a = i as f32 / steps as f32;
+                let b = (i + 1) as f32 / steps as f32;
+                builder.quad_uv("road.wear", edge(i, 1.28), edge(i, -1.28),
+                    edge(i + 1, -1.28), edge(i + 1, 1.28),
+                    [(0., a), (1., a), (1., b), (0., b)], None);
+            }
+        }
+    }
     let edge = ring(island, segments);
     // Divide the entire circle into an integer number of stones so the
     // last radial joint closes over the first, on the face and cap alike.
@@ -1392,13 +1449,26 @@ pub(super) fn roundabout(
         builder,
         "sidewalk",
         island - 0.3,
-        island - 1.8,
+        island - if crate::trees::garden::formal_island(junction) { 1.62 } else { 1.8 },
         super::level::KERB,
     );
     // The planting, and a paved ring through it (the bed's pattern), side by
     // side rather than one over the other.
     let bed = super::level::MEDIAN + 0.10;
     if crate::trees::garden::formal_island(junction) {
+        // A stone retaining edge separates the flower bed and service walk.
+        let outer = ring(island - 1.62, segments);
+        let inner = ring(island - 1.8, segments);
+        let rim = bed + 0.17;
+        for i in 0..segments {
+            let j = (i + 1) % segments;
+            let (a, b) = (pitch * i as f32, pitch * (i + 1) as f32);
+            let at = |p| Vec3::from_plan(p, rim);
+            super::kerb_face(builder, at(outer[j]), at(outer[i]), b, a, rim - super::level::KERB);
+            super::kerb_face(builder, at(inner[i]), at(inner[j]), a, b, rim - bed);
+            builder.quad_uv("kerb", at(outer[i]), at(inner[i]), at(inner[j]), at(outer[j]),
+                [(0., a), (0.18, a), (0.18, b), (0., b)], None);
+        }
         // The garden carries stepping stones between the beds.
         builder.ground_uv("median.plant", &ring(island - 1.8, segments), bed, None);
     } else {

@@ -42,8 +42,13 @@ pub(super) fn gateway(network: &crate::network::Network, road: &Road) -> Option<
         let Some(arm) = junction.ports.iter().find(|p| p.road == road.id) else {
             continue;
         };
-        if junction.ports.iter().any(|b| b.dir.dot(arm.dir) < -0.85) {
-            let distance = (length * 0.39).min(33.);
+        // Use the radial bearings of the mouths. The last tangent can
+        // turn substantially on the flared approaches to a large island.
+        let radial = |a: &crate::network::Port| {
+            ((a.left + a.right) * 0.5 - junction.centre).normalize()
+        };
+        if junction.ports.iter().any(|b| radial(b).dot(radial(arm)) < -0.80) {
+            let distance = (length * 0.30).min(22.);
             return Some(if start { distance } else { length - distance });
         }
     }
@@ -63,7 +68,7 @@ fn sculpture(
     let mut rng = Rng::new(seed ^ 0x7f24a411);
     let foot = surface.point(station, 0., level::MEDIAN);
     let scale = (width / 7.8).clamp(0.81, 1.18);
-    let height = rng.range(5.7, 7.1) * scale;
+    let height = rng.range(6.1, 7.4) * scale;
     let first = surface.path.tangent_at(station).angle() + rng.range(-0.14, 0.14);
     let count = 3 + rng.int(3);
     let twist = rng.range(0.66, 1.19) * rng.sign();
@@ -110,15 +115,31 @@ fn sculpture(
         12,
         Some(silver),
     );
+    // The silver ribs wind around the coloured fins. Open gaps show
+    // the sky between the individual petals.
+    for i in 0..count {
+        let phase = first + TAU * i as f32 / count as f32;
+        let rib = |u: f32, side: f32| {
+            let bow = (u * TAU * 0.5).sin().max(0.);
+            let angle = phase + twist * (u * 2.3 - 0.57) + side * (0.038 + 0.15 * bow);
+            let reach = scale * (0.14 + bow * (1.42 - 0.57 * u));
+            foot + Vec3::from_plan(axis(angle) * reach, 0.34 + u * height * 0.79)
+        };
+        for j in 0..28 {
+            let (a, b) = (j as f32 / 28., (j + 1) as f32 / 28.);
+            builder.quad(METAL, rib(a,-1.), rib(b,-1.), rib(b,1.), rib(a,1.), Some(silver));
+            builder.tube(METAL,rib(a,1.),rib(b,1.),0.025,0.025,5,Some(silver));
+        }
+    }
     let profile = [
-        (0., 0.54),
+        (0., 0.36),
         (0.12, 0.31),
         (0.28, 0.18),
         (0.41, 0.27),
         (0.51, 0.57),
-        (0.61, 1.12),
-        (0.66, 1.37),
-        (0.73, 0.85),
+        (0.61, 0.69),
+        (0.66, 0.75),
+        (0.73, 0.67),
         (0.85, 0.38),
         (0.95, 0.14),
         (1., 0.057),
@@ -133,7 +154,7 @@ fn sculpture(
         for i in 0..count * 2 {
             let (u, r) = pair[0];
             let (v, s) = pair[1];
-            let tint = if u < 0.28 { silver } else { finish };
+            let tint = if u < 0.41 { silver } else { finish };
             builder.quad(
                 METAL,
                 section(u, r, i),
@@ -367,7 +388,7 @@ fn sweep(
     }
 }
 
-fn clipped(builder: &mut MeshBuilder, root: Vec3, radius: f32, height: f32, rng: &mut Rng) {
+pub(super) fn clipped(builder: &mut MeshBuilder, root: Vec3, radius: f32, height: f32, rng: &mut Rng) {
     // The stock dome ends 0.10 units above its local origin. Sink the last
     // ring into the soil so an oblique view can't see through the root.
     let value = rng.range(0.67, 1.);
@@ -641,8 +662,8 @@ fn parterre(
             let t = 0.117 + 0.766 * u;
             let (r, w) = carpet(t);
             let bend = (u * TAU * 2.).sin() * 0.39 + 0.11 * (u * TAU * 4.).sin();
-            let width = 0.14 + 0.15 * (u * TAU * 2.).cos().abs();
-            point(t, r + (bend + v * width) * w, (0.104 + h * 0.176) * scale)
+            let width = 0.32 + 0.14 * (u * TAU * 2.).cos().abs();
+            point(t, r + (bend + v * width) * w, (0.135 + h * 0.183) * scale)
         });
         sweep(builder, BOX, steps, |u, v, h| {
             point(u, contour(u) + v * 0.55 * scale, h * 0.79 * scale)
@@ -726,11 +747,20 @@ pub(super) fn boulevard(
     let before = builder.total_instances();
     let half = width * 0.5;
     let scale = (half * 0.21).clamp(0.77, 1.21);
-    let main = if rng.chance(0.63) { PINK } else { RED };
+    let main = if rng.chance(0.63) || landmark.is_some() { PINK } else { RED };
     let mut station = rng.range(9.9, 12.8);
     let mut side = rng.sign();
     if let Some((s, seed)) = landmark {
         sculpture(builder, surface, s, width, seed);
+        let mut border = Rng::new(seed ^ 0xe76f_ff42);
+        for sign in [-1., 1.] {
+            for i in 0..4 {
+                let station = s + sign * border.range(1.4, 2.56);
+                let root = surface.point(station, (i as f32 - 1.5) * scale, level::MEDIAN);
+                clipped(builder, root, scale * border.range(0.48, 0.83),
+                    scale * border.range(0.53, 1.12), &mut border);
+            }
+        }
     }
     while station < surface.length - 15.5 {
         let span = rng.range(7.6, 13.2).min(surface.length - station - 9.5);
@@ -744,15 +774,15 @@ pub(super) fn boulevard(
         let phase = rng.unit() * TAU;
         let at = |t: f32, offset: f32| surface.point(station + t * span, offset, level::MEDIAN);
         let sway = rng.range(0.0, 0.112);
-        let color = if rng.chance(0.73) { main } else { RED };
-        let drift = |u: f32, dir: f32| dir * half * (0.48 + sway * (phase + u * 5.7).sin());
+        let color = if rng.chance(0.73) || landmark.is_some() { main } else { RED };
+        let drift = |u: f32, dir: f32| dir * half * (0.37 + sway * (phase + u * 5.7).sin());
         let mut flowers = |dir: f32, color: &str, size: f32| {
             // Rounded tapered ends on both sides of the drift. The sign of
             // the lateral axis keeps the top normals pointing toward the sky.
             sweep(builder, color, 21, |u, v, h| {
                 let t = 0.5 + (u - 0.5) * size;
                 let end = (u * TAU * 0.5).sin().max(0.).sqrt();
-                let radius = half * 0.286 * size * (0.83 + 0.16 * (u * 7.2 + phase).cos());
+                let radius = half * 0.268 * size * (0.83 + 0.16 * (u * 7.2 + phase).cos());
                 let lateral = drift(u, dir) - v * radius * (0.017 + end);
                 let y = (h * 0.217 + 0.004) * end.min(0.26) * 3.85;
                 at(t, lateral) + Vec3::new(0., y, 0.)
@@ -764,8 +794,8 @@ pub(super) fn boulevard(
         }
         let centre = at(0.49, -side * 0.13 * half);
         {
-            if rng.chance(0.58) {
-                cloud_tree(builder, centre, scale, rng);
+            if rng.chance(0.48) {
+                cloud_tree(builder, centre, scale * 0.91, rng);
             } else {
                 clipped(
                     builder,
@@ -793,7 +823,7 @@ pub(super) fn boulevard(
                 clipped(builder, at, size, size * rng.range(1.13, 1.84), rng);
             }
         }
-        station += span + rng.range(1.46, 4.87);
+        station += span + rng.range(0.74, 2.64);
         if rng.chance(0.78) {
             side = -side;
         }

@@ -865,42 +865,51 @@ fn raise_roadside_crowns(geometry: &mut SceneGeometry, network: &Network) {
             }
             !roadside
         });
-        if nearby.is_empty() {
-            continue;
+        // Prune in height classes so a young tree does not raise the
+        // lower limbs on every mature specimen of the same prototype.
+        let mut bands: [Vec<_>; 3] = Default::default();
+        for tree in nearby {
+            let band = usize::from(tree.scale_y >= 9.) + usize::from(tree.scale_y >= 12.);
+            bands[band].push(tree);
         }
-        let key = format!("{}/pruned", group.key);
-        let shortest = nearby
-            .iter()
-            .map(|t| t.scale_y)
-            .fold(f32::INFINITY, f32::min);
-        let pivot = foot.clamp(0.07, 0.45);
-        let target = (4.6 / shortest).clamp(pivot, 0.58);
-        for m in geometry.meshes.iter().filter(matches) {
-            let mut copy = m.clone();
-            copy.instance_of = Some(key.clone());
-            for (p, n) in copy
-                .positions
-                .chunks_exact_mut(3)
-                .zip(copy.normals.chunks_exact_mut(3))
-            {
-                let factor = if p[1] < pivot {
-                    target / pivot
-                } else {
-                    (1. - target) / (1. - pivot)
-                };
-                p[1] = target + (p[1] - pivot) * factor;
-                n[1] /= factor;
-                let len = n[0].hypot(n[1]).hypot(n[2]).max(1e-6);
-                for x in n {
-                    *x /= len
-                }
+        for (band, nearby) in bands.into_iter().enumerate() {
+            if nearby.is_empty() {
+                continue;
             }
-            variants.push(copy);
+            let key = format!("{}/pruned-{band}", group.key);
+            let shortest = nearby
+                .iter()
+                .map(|t| t.scale_y)
+                .fold(f32::INFINITY, f32::min);
+            let pivot = foot.clamp(0.07, 0.45);
+            let target = (4.6 / shortest).clamp(pivot, 0.58);
+            for m in geometry.meshes.iter().filter(matches) {
+                let mut copy = m.clone();
+                copy.instance_of = Some(key.clone());
+                for (p, n) in copy
+                    .positions
+                    .chunks_exact_mut(3)
+                    .zip(copy.normals.chunks_exact_mut(3))
+                {
+                    let factor = if p[1] < pivot {
+                        target / pivot
+                    } else {
+                        (1. - target) / (1. - pivot)
+                    };
+                    p[1] = target + (p[1] - pivot) * factor;
+                    n[1] /= factor;
+                    let len = n[0].hypot(n[1]).hypot(n[2]).max(1e-6);
+                    for x in n {
+                        *x /= len
+                    }
+                }
+                variants.push(copy);
+            }
+            added.push(InstanceGroup {
+                key,
+                instances: nearby,
+            });
         }
-        added.push(InstanceGroup {
-            key,
-            instances: nearby,
-        });
     }
     geometry.instances.extend(added);
     geometry.meshes.extend(variants);

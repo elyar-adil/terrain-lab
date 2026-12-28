@@ -42,6 +42,8 @@ use crate::spec::Movement;
 use crate::street::SignalRig;
 
 mod priority;
+mod observed;
+pub use observed::VehicleTrack;
 mod trajectory;
 use priority::{JunctionRules, Visit};
 
@@ -90,6 +92,9 @@ pub struct TrafficProfile {
     pub warmup_seconds: f32,
     pub signal_offset: f32,
     pub demand: Vec<DemandZone>,
+    /// Optional measured vehicle paths, relative to the end of warm-up.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<VehicleTrack>,
     pub taxi_share: f32,
     pub taxi_paint: [[u8; 3]; 2],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -103,6 +108,7 @@ impl Default for TrafficProfile {
             warmup_seconds: 0.,
             signal_offset: 0.,
             demand: vec![],
+            tracks: vec![],
             taxi_share: 0.,
             taxi_paint: [[255, 204, 8], [5, 177, 101]],
             plate_prefix: None,
@@ -118,6 +124,9 @@ impl TrafficProfile {
             || !(0.0..=1.).contains(&self.taxi_share)
         {
             return Err("invalid traffic count, warmupSeconds, signalOffset or taxiShare");
+        }
+        for track in &self.tracks {
+            track.validate()?;
         }
         if self.demand.iter().any(|z| {
             !(1.0..=100000.).contains(&z.radius)
@@ -300,6 +309,9 @@ pub struct TrafficSim {
     profile: TrafficProfile,
     network: Arc<Network>,
     agents: Vec<Agent>,
+    // Independent observations do not participate in route planning.
+    observed: Vec<(VehicleIdentity, AgentPose)>,
+    elapsed_ticks: u64,
     time: f32,
     remainder: f64,
     /// Connector indices grouped by the lane they leave.
@@ -353,7 +365,11 @@ impl TrafficSim {
     }
 
     pub fn identity(&self, index: usize) -> VehicleIdentity {
-        self.agents[index].identity
+        if index < self.agents.len() {
+            self.agents[index].identity
+        } else {
+            self.observed[index - self.agents.len()].0
+        }
     }
 
     /// Slippery roads reduce cruise speed and increase braking distance.
@@ -362,7 +378,7 @@ impl TrafficSim {
     }
     /// Renderers may borrow the committed poses without advancing time.
     pub fn poses(&self) -> impl Iterator<Item = &AgentPose> {
-        self.agents.iter().map(|a| &a.pose)
+        self.agents.iter().map(|a| &a.pose).chain(self.observed.iter().map(|a| &a.1))
     }
 
     /// Build a fleet.  Agents are spread over the network and given long
@@ -389,6 +405,13 @@ impl TrafficSim {
         sim.start_moving();
         for _ in 0..ticks {
             sim.tick();
+        }
+        sim.elapsed_ticks = 0;
+        let prefix = sim.profile.plate_prefix.as_deref().and_then(crate::car::plate_region);
+        for (i, track) in sim.profile.tracks.iter().enumerate() {
+            let pose = track.pose(0.);
+            let id = VehicleIdentity::new(seed, (sim.agents.len() + i) as u32, pose.x, pose.z, track.taxi, prefix);
+            sim.observed.push((id, pose));
         }
         Ok(sim)
     }
@@ -454,6 +477,8 @@ impl TrafficSim {
         let mut sim = Self {
             network: Arc::new(network.clone()),
             agents: Vec::new(),
+            observed: vec![],
+            elapsed_ticks: 0,
             time: profile.signal_offset.rem_euclid(CYCLE_SECONDS),
             profile,
             remainder: 0.,
@@ -580,7 +605,7 @@ impl TrafficSim {
     }
 
     pub fn agent_count(&self) -> usize {
-        self.agents.len()
+        self.agents.len() + self.observed.len()
     }
 
     pub fn signals(&self) -> &[SignalRig] {
@@ -591,7 +616,7 @@ impl TrafficSim {
         &self.network
     }
 
-    /// A read-only view of the fleet, for tests and debugging tools.
+    /// Routed agents only. Use poses() for the full fleet including observations.
     pub fn agents(&self) -> &[Agent] {
         &self.agents
     }
@@ -764,6 +789,12 @@ impl TrafficSim {
     }
 
     fn tick(&mut self) {
+        self.elapsed_ticks += 1;
+        for ((_, pose), track) in self.observed.iter_mut().zip(&self.profile.tracks) {
+            let mut next = track.pose(self.elapsed_ticks as f32 * TICK);
+            next.odometer = pose.odometer + pose.plan().distance(next.plan());
+            *pose = next;
+        }
         // Keep the 70 s programme on an exact tick grid even after hours of
         // rendering. Preserve an arbitrary configured phase offset.
         let origin=self.profile.signal_offset;
