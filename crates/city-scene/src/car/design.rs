@@ -1089,6 +1089,7 @@ fn design_from(kind: Kind, rng: &mut Rng, marque: &Marque, three_box: bool) -> S
         width,
         sill,
         wheelbase,
+        measured_tracks: None,
         wheel_r,
         rows: if matches!(kind, Mpv | Van) { 3 } else { 2 },
         roof_rails: (matches!(kind, Suv | Crossover | Mpv) || shape == Wagon) && rng.chance(0.6),

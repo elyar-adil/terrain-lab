@@ -18,6 +18,8 @@ pub(super) struct Spec {
     pub width: f32,
     pub sill: f32,
     pub wheelbase: f32,
+    /// Optional measured front/rear axle track, in metres (not body width).
+    pub measured_tracks: Option<[f32; 2]>,
     pub wheel_r: f32,
     /// Rows of seats.
     pub rows: usize,

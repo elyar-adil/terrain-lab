@@ -554,8 +554,8 @@ pub(super) fn half_track(spec:&Spec)->f32 {
 /// Four wheels.
 pub(super) fn build(builder: &mut MeshBuilder, spec: &Spec, key: &dyn Fn(&str) -> String) {
     let r = spec.wheel_r;
-    let track = half_track(spec);
     for x in [-spec.wheelbase * 0.5, spec.wheelbase * 0.5] {
+        let track = spec.measured_tracks.map_or_else(|| half_track(spec), |t| t[usize::from(x < 0.0)] * 0.5);
         for side in [-1.0_f32, 1.0] {
             let hub = Hub {
                 centre: Vec3::new(x, r, side * track),
@@ -572,8 +572,8 @@ pub(super) fn build(builder: &mut MeshBuilder, spec: &Spec, key: &dyn Fn(&str) -
 pub(super) fn build_far(builder: &mut MeshBuilder, spec: &Spec, key: &str) {
     let r = spec.wheel_r;
     let half = spec.tyre.width * 0.5;
-    let track = half_track(spec);
     for x in [-spec.wheelbase * 0.5, spec.wheelbase * 0.5] {
+        let track = spec.measured_tracks.map_or_else(|| half_track(spec), |t| t[usize::from(x < 0.0)] * 0.5);
         for side in [-1.0_f32, 1.0] {
             lathe(
                 builder,

@@ -82,6 +82,8 @@ async function main() {
   const variant = Number(params.get("variant") ?? 0);
   const viewName = params.get("view") ?? "front34";
   const far = params.has("far");
+  const mask = params.has("mask");
+  const reference = params.has("reference");
   const root = document.getElementById("render-root")!;
   const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
   renderer.setPixelRatio(Number(params.get("dpr") ?? 1));
@@ -95,9 +97,9 @@ async function main() {
 
   const scene = new THREE.Scene();
   const backdrop = new THREE.Color(0xc4c7cb);
-  scene.background = backdrop;
+  scene.background = mask ? new THREE.Color(0x000000) : backdrop;
   // A seamless floor: it runs out into the backdrop's own colour, no horizon.
-  scene.fog = new THREE.Fog(backdrop, 14, 40);
+  if (!mask) scene.fog = new THREE.Fog(backdrop, 14, 40);
   scene.environment = studio(renderer);
   const key = new THREE.DirectionalLight(0xffffff, 1.5);
   key.position.set(3, 10, 4);
@@ -118,7 +120,7 @@ async function main() {
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
-  scene.add(ground);
+  if (!mask) scene.add(ground);
 
   const dump = (await (await fetch(`${import.meta.env.BASE_URL}audit-cars.json`)).json()) as Dump;
   const materials = new Map(carMaterials());
@@ -130,7 +132,8 @@ async function main() {
     const plain = tilde >= 0 ? key.slice(0, tilde) : key;
     if ((tilde >= 0 ? key.slice(tilde) : "") !== suffix) continue;
     if (plain.startsWith("car/far.") !== far) continue;
-    const material = materials.get(plain);
+    const originalMaterial = materials.get(plain);
+    const material = mask ? new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }) : (reference && plain === "car/plate" ? new THREE.MeshStandardMaterial({color:0xd9d9d9,roughness:0.5}): originalMaterial);
     if (!material) {
       console.error(`no material for ${plain}`);
       continue;
@@ -149,10 +152,10 @@ async function main() {
     geometry.setIndex(mesh.i);
     const object = new THREE.InstancedMesh(geometry, material, 1);
     object.setMatrixAt(0, new THREE.Matrix4());
-    object.setColorAt(0, colour);
+    object.setColorAt(0, mask ? new THREE.Color(0xffffff) : colour);
     object.frustumCulled = false;
     object.name = plain;
-    object.castShadow = !material.transparent;
+    object.castShadow = !mask && !material.transparent;
     object.receiveShadow = !material.transparent;
     object.renderOrder = material.transparent ? (plain === "car/glass" ? 1 : 2) : 0;
     scene.add(object);

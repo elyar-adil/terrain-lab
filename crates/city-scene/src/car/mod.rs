@@ -20,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use crate::mesh::{GroupStyle, Instance, InstanceGroup, MeshBuilder, MeshGroup};
 
 pub(crate) mod attachments;
+pub mod measured_reference;
 mod body;
 mod design;
 mod fittings;
